@@ -78,12 +78,18 @@ public class TokenService {
     }
 
     /**
-     * Validate a refresh token by checking Redis.
-     * Returns the userId if valid, null if expired or blacklisted.
+     * Read and delete a refresh token in one atomic Redis command (GETDEL).
+     * Returns the userId, or null if the token is unknown, expired or already used.
+     *
+     * A separate GET then DEL would let concurrent requests all read the token
+     * before the first one deletes it, so one token could be used several times.
      */
-    public String validateRefreshToken(String token) {
-        String redisKey = "refresh:" + token;
-        return redisTemplate.opsForValue().get(redisKey);
+    public String consumeRefreshToken(String token) {
+        return redisTemplate.opsForValue().getAndDelete("refresh:" + token);
+    }
+
+    public long getAccessTokenTtlSeconds() {
+        return TimeUnit.MILLISECONDS.toSeconds(accessTokenExpiration);
     }
 
     /**
