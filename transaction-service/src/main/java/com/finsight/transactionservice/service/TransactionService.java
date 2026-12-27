@@ -47,6 +47,14 @@ public class TransactionService {
         log.debug("Account verified: accountId={} currency={}",
                 account.getId(), account.getCurrency());
 
+        // An account holds a single currency. Accepting another one would make
+        // every sum over this account add up different units.
+        if (!account.getCurrency().equalsIgnoreCase(request.getCurrency())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Transaction currency must match the account currency ("
+                            + account.getCurrency() + ")");
+        }
+
         Transaction transaction = Transaction.builder()
                 .userId(userId)
                 .accountId(request.getAccountId())
@@ -148,17 +156,12 @@ public class TransactionService {
     public BigDecimal getCategorySpending(
             UUID userId,
             UUID accountId,
-            String category,
+            Transaction.TransactionCategory category,
             LocalDateTime startDate,
             LocalDateTime endDate) {
 
-        Transaction.TransactionCategory cat =
-                Transaction.TransactionCategory.valueOf(category);
-
-        BigDecimal result = transactionRepository
-                .sumExpensesByAccountAndDateRange(
-                        userId, accountId, startDate, endDate);
-
-        return result != null ? result : BigDecimal.ZERO;
+        return transactionRepository
+                .sumExpensesByAccountCategoryAndDateRange(
+                        userId, accountId, category, startDate, endDate);
     }
 }
