@@ -6,10 +6,7 @@ import com.finsight.notificationservice.dto.EmailNotification;
 import com.finsight.notificationservice.service.EmailService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.annotation.KafkaListener;
-import org.springframework.kafka.support.KafkaHeaders;
-import org.springframework.messaging.handler.annotation.Header;
 import org.springframework.messaging.handler.annotation.Payload;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,7 +22,7 @@ import java.util.Map;
 public class BudgetAlertConsumer {
 
     private final EmailService emailService;
-    private final JdbcTemplate jdbcTemplate;
+    private final ProcessedEvents processedEvents;
     private final ObjectMapper objectMapper;
 
     @KafkaListener(
@@ -34,26 +31,18 @@ public class BudgetAlertConsumer {
     )
     @Transactional
     public void handleBudgetAlert(
-            @Payload String payload,
-            @Header(KafkaHeaders.RECEIVED_KEY) String eventKey) {
+            @Payload String payload) {
 
-        log.debug("Received budget.threshold.exceeded: key={}", eventKey);
-
-        // Idempotency check
-        Boolean alreadyProcessed = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) > 0 FROM processed_events " +
-                        "WHERE event_id = ?",
-                Boolean.class, eventKey
-        );
-
-        if (Boolean.TRUE.equals(alreadyProcessed)) {
-            log.info("Duplicate budget alert skipped: {}", eventKey);
-            return;
-        }
-
+        String eventId = null;
         try {
             Map<String, Object> event = objectMapper.readValue(
                     payload, new TypeReference<>() {});
+
+            eventId = (String) event.get("eventId");
+            if (!processedEvents.markProcessed(eventId, "budget.threshold.exceeded")) {
+                log.info("Duplicate budget alert skipped: {}", eventId);
+                return;
+            }
 
             // Extract event data
             String userId = (String) event.get("userId");
@@ -101,22 +90,15 @@ public class BudgetAlertConsumer {
                             "% spent")
                     .templateName("budget-alert")
                     .variables(variables)
-                    .eventId(eventKey)
+                    .eventId(eventId)
                     .eventType("budget.threshold.exceeded")
                     .build();
 
             emailService.sendEmail(notification);
 
-            // Mark as processed after successful handling
-            jdbcTemplate.update(
-                    "INSERT INTO processed_events " +
-                            "(event_id, event_type) VALUES (?, ?)",
-                    eventKey, "budget.threshold.exceeded"
-            );
-
         } catch (Exception e) {
             log.error("Error processing budget alert: {}",
-                    eventKey, e);
+                    eventId, e);
             throw new RuntimeException(
                     "Failed to process budget alert", e);
         }
