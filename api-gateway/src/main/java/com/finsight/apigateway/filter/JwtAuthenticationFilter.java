@@ -15,17 +15,29 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
+import java.util.List;
+
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
 
+    // Only the gateway may set these. Downstream services trust them blindly.
+    private static final List<String> IDENTITY_HEADERS =
+            List.of("X-User-Id", "X-User-Email", "X-User-Role");
+
     private final JwtUtil jwtUtil;
 
     @Override
-    public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
+    public Mono<Void> filter(ServerWebExchange incoming, GatewayFilterChain chain) {
 
-        ServerHttpRequest request = exchange.getRequest();
+        // Drop identity headers sent by the client, on public routes too:
+        // the rate limiter uses X-User-Id as its key, so a forged value would
+        // give an attacker a fresh quota on every request.
+        ServerHttpRequest request = incoming.getRequest().mutate()
+                .headers(headers -> IDENTITY_HEADERS.forEach(headers::remove))
+                .build();
+        ServerWebExchange exchange = incoming.mutate().request(request).build();
 
         // Check if this route has skip-auth metadata
         // This is how public routes (login, register) bypass JWT validation
@@ -60,8 +72,9 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
                 .header("X-User-Id", claims.getSubject())
                 .header("X-User-Email", claims.get("email", String.class))
                 .header("X-User-Role", claims.get("role", String.class))
-                // Remove the Authorization header — services don't need it
-                // They trust the X-User-* headers injected by Gateway
+                // Services trust the X-User-* headers and never need the token,
+                // so it does not travel (or get logged) beyond this point
+                .headers(headers -> headers.remove(HttpHeaders.AUTHORIZATION))
                 .build();
 
         log.debug("JWT validated for user: {} path: {}",

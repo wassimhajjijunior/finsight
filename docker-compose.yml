@@ -281,6 +281,9 @@ services:
   # run this stack: SPRING_CLOUD_CONFIG_ENABLED=false disables the
   # optional Config Server import, and EUREKA_DEFAULT_ZONE
   # points discovery at the eureka-server container.
+  #
+  # Only api-gateway publishes a port. The services trust the X-User-*
+  # headers, so publishing their ports would let anyone act as any user.
   # ---------------------------------------------------------------
 
   eureka-server:
@@ -322,8 +325,6 @@ services:
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: 6379
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
-    ports:
-      - "18082:8080"
     networks:
       - finsight-network
 
@@ -346,8 +347,6 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://account-db:5432/account_db
       SPRING_DATASOURCE_USERNAME: account_user
       SPRING_DATASOURCE_PASSWORD: account_pass
-    ports:
-      - "18084:8080"
     networks:
       - finsight-network
 
@@ -373,8 +372,6 @@ services:
       SPRING_DATASOURCE_USERNAME: transaction_user
       SPRING_DATASOURCE_PASSWORD: transaction_pass
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-    ports:
-      - "18083:8080"
     networks:
       - finsight-network
 
@@ -400,8 +397,6 @@ services:
       SPRING_DATASOURCE_USERNAME: budget_user
       SPRING_DATASOURCE_PASSWORD: budget_pass
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-    ports:
-      - "18086:8080"
     networks:
       - finsight-network
 
@@ -431,8 +426,6 @@ services:
       GROQ_API_KEY: ${GROQ_API_KEY:?GROQ_API_KEY must be set}
       HF_API_KEY: ${HF_API_KEY:?HF_API_KEY must be set}
       SPRING_AI_OPENAI_CHAT_OPTIONS_MODEL: ${GROQ_CHAT_MODEL:-qwen/qwen3.8-27b}
-    ports:
-      - "18085:8080"
     networks:
       - finsight-network
 
@@ -462,8 +455,6 @@ services:
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       SPRING_MAIL_HOST: mailhog
       SPRING_MAIL_PORT: 1025
-    ports:
-      - "18087:8080"
     networks:
       - finsight-network
 
