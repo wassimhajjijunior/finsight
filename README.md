@@ -33,7 +33,8 @@
 
 Users register, open accounts, record transactions, and set category budgets.
 When money moves, the system reacts asynchronously: the transaction is published as
-an event, notifications are emailed, and the transaction is indexed for semantic
+an event, affected budgets are recalculated, notifications are emailed, and the
+transaction is indexed for semantic
 retrieval by the AI assistant.
 
 The assistant answers questions like *"how much did I spend on food?"* by calling
@@ -119,7 +120,8 @@ transaction.
 
 **Idempotent consumers.** Kafka gives at-least-once delivery, so duplicates are
 normal, not exceptional. Consumers keep a `processed_events` table and skip event IDs
-they have already handled. Correctness lives in the consumer, not the broker.
+they have already handled. Correctness lives in the consumer, not the broker. An event
+that keeps failing is retried with backoff, then moved to a dead-letter topic.
 
 **API gateway as trust boundary.** The gateway validates the JWT once, strips the
 `Authorization` header, and injects `X-User-Id` / `X-User-Email` / `X-User-Role`.
@@ -135,11 +137,11 @@ the outbox and consumer idempotency rather than two-phase commit.
 
 | Service | Responsibility | Data store |
 |---|---|---|
-| `api-gateway` | Edge routing, JWT validation, correlation IDs | Redis |
+| `api-gateway` | Edge routing, JWT validation, rate limiting, correlation IDs | Redis |
 | `auth-service` | Registration, login, JWT issuance, refresh-token rotation | `auth-db` + Redis |
 | `account-service` | Accounts and ownership | `account-db` |
 | `transaction-service` | Transaction ledger, outbox relay, spending aggregation | `transaction-db` |
-| `budget-service` | Budgets, threshold evaluation, outbox relay | `budget-db` |
+| `budget-service` | Budgets updated from transaction events, threshold alerts, outbox relay | `budget-db` |
 | `ai-service` | LLM chat, tool calling, embeddings, Kafka indexing | `ai-db` (pgvector) |
 | `notification-service` | Kafka consumers, transactional email | `notification-db` |
 | `eureka-server` | Service discovery | — |
@@ -156,7 +158,7 @@ the outbox and consumer idempotency rather than two-phase commit.
 | AI | Spring AI 2.0, Groq (chat), HuggingFace Inference (embeddings) |
 | Data | PostgreSQL 15/16, pgvector, Redis 7, Flyway |
 | Messaging | Apache Kafka, transactional outbox, idempotent consumers |
-| Resilience | Feign clients with fallbacks |
+| Resilience | Resilience4j circuit breaker and timeouts (budget → transaction), Kafka retries and dead-letter topics |
 | Observability | Micrometer, Prometheus, Grafana, Zipkin, Loki / Promtail |
 | Packaging | Multi-stage Docker builds, Docker Compose |
 | CI | GitHub Actions |
@@ -220,8 +222,8 @@ curl http://localhost:8080/api/accounts \
 | Mailhog (captured email) | http://localhost:8025 |
 | Kafka UI | http://localhost:8090 |
 
-Service host ports: auth `18082`, transaction `18083`, account `18084`, ai `18085`,
-budget `18086`, notification `18087`.
+The other services publish no port: they trust the identity headers set by the gateway,
+so they must only be reachable through it.
 
 ---
 
@@ -280,9 +282,11 @@ version ships no embedding model, so the service implements `EmbeddingModel` aga
 the inference HTTP API. This keeps the stack single-language at the cost of owning
 that adapter.
 
-**Observability from day one** — correlation IDs, Prometheus metrics, distributed
-traces, and structured logs are wired at the gateway and propagated downstream, so
-failures can be diagnosed rather than guessed at.
+**Observability** — every service exposes Prometheus metrics, and the gateway assigns and
+logs a correlation ID per request. Tracing and central logs are only partly wired; see
+[Known limitations](#known-limitations).
+
+The reasoning behind the main choices is in [docs/decisions.md](docs/decisions.md).
 
 ---
 
@@ -303,6 +307,7 @@ finsight/
 │   ├── prometheus/         # scrape configuration
 │   ├── grafana/            # dashboards-as-code provisioning
 │   └── promtail/           # log shipping
+├── docs/decisions.md       # design decisions and their trade-offs
 ├── docker-compose.yml
 └── .github/workflows/ci.yml
 ```
@@ -361,8 +366,13 @@ demonstrates.
   header, but no endpoint checks it yet.
 - **Account balances are not updated by transactions.** The field exists; the
   projection does not.
-- **Consumer integration tests are missing.** Outbox and dedup logic are implemented
-  but not proven under duplicate delivery in CI.
+- **Business logic has no automated tests.** Outbox, deduplication, retries and budget
+  updates were checked by hand against running containers, not in CI.
+- **Tracing covers `ai-service` only.** The other services lack the Spring Boot 4 Zipkin
+  starter, and no service reads the correlation ID set by the gateway.
+- **Logs do not reach Loki.** Promtail reads files that the services do not write in
+  Compose, and Grafana has no Loki datasource.
+- **Dead-letter topics are not monitored or replayed automatically.**
 - **`config-server` points at an external Git repository** and is disabled in the
   Compose stack.
 

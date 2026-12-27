@@ -1,0 +1,115 @@
+# Design decisions
+
+Each entry gives the problem, the choice, the alternative that was rejected, and the
+price of the choice.
+
+## 1. Budgets recalculate from the source instead of adding amounts
+
+**Problem.** Budgets only changed when a client called `/refresh`.
+
+**Decision.** `budget-service` consumes `transaction.created`. The event only says that
+something changed; the service then asks `transaction-service` for the total and
+replaces the stored amount.
+
+**Rejected.** Adding the event's amount to the stored total. It needs no HTTP call, but a
+duplicate event, or a refresh that runs before the event arrives, counts money twice.
+
+**Price.** `transaction-service` must be reachable when the event is handled. Retries
+cover short outages. The budget row stays locked during the call, so that two
+recalculations cannot overwrite each other; timeouts keep the lock short.
+
+## 2. A failed call keeps the last known value
+
+**Problem.** The circuit breaker fallback returned 0, which would have been saved and
+shown as "0 spent".
+
+**Decision.** No fallback. A refresh returns 503 when `transaction-service` is down, and
+reading a budget still works from the stored value.
+
+**Rejected.** Returning a default. That suits a list of suggestions, not an amount of money.
+
+**Price.** Creating a budget also fails with 503 during an outage, because its starting
+amount cannot be computed.
+
+## 3. Consumers deduplicate on the event ID
+
+**Problem.** Consumers used the Kafka key, which identifies the budget. A budget's second
+alert looked like a duplicate of the first and was dropped.
+
+**Decision.** Use `eventId` from the payload, recorded with
+`INSERT ... ON CONFLICT DO NOTHING` in the same database transaction as the work. The key
+stays the aggregate ID, because its job is ordering.
+
+**Rejected.** `SELECT` then `INSERT`. Two consumers can both see "not processed yet".
+
+**Price.** An email can still be sent twice if the service stops between sending it and
+committing. SMTP cannot take part in the database transaction.
+
+## 4. Retry with backoff, then a dead-letter topic
+
+**Problem.** A failed event was retried 10 times at once and then dropped.
+
+**Decision.** Retry after 1, 3, 9 and 27 seconds, then move the event to `<topic>-dlt`.
+Malformed events go there immediately, since retrying cannot fix them. The 40 seconds in
+total outlast the circuit breaker's 30-second open state.
+
+**Rejected.** Non-blocking retry topics (`@RetryableTopic`). They do not hold up other
+events, but they lose ordering and add topics.
+
+**Price.** Retries block the partition for up to 40 seconds. Nothing replays or monitors
+the dead-letter topics yet.
+
+## 5. Failed emails are recorded in their own transaction
+
+**Problem.** The record of a failure was rolled back together with the failure.
+
+**Decision.** The audit row uses `REQUIRES_NEW`, so it survives the rollback.
+
+**Price.** A consumer thread briefly uses two database connections.
+
+## 6. Atomic operations instead of check-then-act
+
+Checking first and acting second leaves a gap in which another request can act.
+
+| Case | Before | Now |
+|---|---|---|
+| Refresh token | `GET`, then `DEL` | `GETDEL` |
+| Duplicate event | `SELECT`, then `INSERT` | `INSERT ... ON CONFLICT` |
+| Unique email or budget | `exists`, then `save` | `UNIQUE` constraint, mapped to 409 |
+
+## 7. Access tokens live 15 minutes
+
+An access token cannot be revoked, so its lifetime limits the damage if it is stolen. The
+refresh token lives in Redis and can be revoked. The price is one refresh call every 15
+minutes.
+
+## 8. Only the gateway is reachable
+
+**Problem.** Services trust `X-User-Id`, and their ports were published. Anyone could send
+that header and act as any user.
+
+**Decision.** Compose publishes only the gateway's port. The gateway removes identity
+headers sent by clients and does not forward the JWT.
+
+**Price.** This relies on the network alone. Any compromised container can still
+impersonate a user. The next step is for each service to validate the token itself.
+
+## 9. Rate limits on login and AI chat
+
+Login is limited to slow down password guessing, chat because each message costs LLM
+tokens. The limit is 10 requests at once, then 1 per second, per user or per IP address.
+
+**Price.** Users behind one IP address share a login quota. If Redis is down, Spring Cloud
+Gateway lets requests through.
+
+## 10. Time ranges exclude their end
+
+A period is `start <= date < day after the end`. The previous `23:59:59` missed the last
+second, and Feign's default date format also dropped the seconds. Dates now travel in ISO
+format.
+
+## 11. An account holds one currency
+
+A transaction in another currency is rejected with 400, because adding euros to dollars
+gives a meaningless total. Supporting several currencies would need exchange rates stored
+with each transaction.
