@@ -8,8 +8,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.annotation.KafkaListener;
-import org.springframework.kafka.support.KafkaHeaders;
-import org.springframework.messaging.handler.annotation.Header;
 import org.springframework.messaging.handler.annotation.Payload;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -32,27 +30,28 @@ public class TransactionEventConsumer {
     )
     @Transactional
     public void handleTransactionCreated(
-            @Payload String payload,
-            @Header(KafkaHeaders.RECEIVED_KEY) String eventKey) {
+            @Payload String payload) {
 
-        log.debug("Received transaction.created event key={}", eventKey);
-
-        Boolean alreadyProcessed = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) > 0 FROM processed_events " +
-                        "WHERE event_id = ?",
-                Boolean.class, eventKey
-        );
-
-        if (Boolean.TRUE.equals(alreadyProcessed)) {
-            log.debug("Duplicate event skipped: {}", eventKey);
-            return;
-        }
-
+        String eventId = null;
         try {
             Map<String, Object> event = objectMapper.readValue(
                     payload,
                     new com.fasterxml.jackson.core.type.TypeReference<>() {}
             );
+
+            eventId = (String) event.get("eventId");
+            if (eventId == null) {
+                throw new IllegalArgumentException("transaction.created event has no eventId");
+            }
+
+            // One atomic statement decides who is first; it rolls back if indexing fails
+            int inserted = jdbcTemplate.update(
+                    "INSERT INTO processed_events(event_id) VALUES (?) " +
+                            "ON CONFLICT (event_id) DO NOTHING", eventId);
+            if (inserted == 0) {
+                log.info("Duplicate event skipped: {}", eventId);
+                return;
+            }
 
             String transactionId = (String) event.get("transactionId");
             String userId = (String) event.get("userId");
@@ -61,7 +60,7 @@ public class TransactionEventConsumer {
                     .name("index-transaction-for-rag")
                     .tag("transactionId", transactionId != null ? transactionId : "unknown")
                     .tag("userId", userId != null ? userId : "unknown")
-                    .tag("eventKey", eventKey)
+                    .tag("eventId", eventId)
                     .start();
 
             try (Tracer.SpanInScope ws = tracer.withSpan(span)) {
@@ -70,16 +69,11 @@ public class TransactionEventConsumer {
                 span.end();
             }
 
-            jdbcTemplate.update(
-                    "INSERT INTO processed_events(event_id) VALUES (?)",
-                    eventKey
-            );
-
-            log.info("Transaction indexed for RAG: eventKey={}", eventKey);
+            log.info("Transaction indexed for RAG: eventId={}", eventId);
 
         } catch (Exception e) {
             log.error("Failed to index transaction event: {}",
-                    eventKey, e);
+                    eventId, e);
             throw new RuntimeException(
                     "Failed to process transaction event", e);
         }
