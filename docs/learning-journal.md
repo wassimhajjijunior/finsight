@@ -26,7 +26,11 @@ Step 1, tests:
 - [ ] 11. Testing Kafka and simultaneous requests
 - [ ] 12. Proving that a test can fail
 
-Study order: 1, 2, 5, 4, 10, then the rest.
+Step 2, events and sagas:
+
+- [ ] 13. Account balances: adding once, and lost updates
+
+Study order: 1, 2, 5, 4, 10, 13, then the rest.
 
 ---
 
@@ -156,6 +160,11 @@ event outside the work's transaction would be wrong.
 
 **What it costs.** For a moment, one thread uses two database connections. With a small
 connection pool and many threads, that can block the application.
+
+I saw it happen while testing topic 13: 10 threads used `REQUIRES_NEW` at the same moment.
+Each held one connection and waited for a second, but the pool had only 10. All of them
+blocked until the timeout. The audit is safe today because only a few consumer threads use
+it.
 
 **Explain it in 30 seconds.**
 > By default, a method joins the transaction that is already open. That is right for
@@ -441,3 +450,65 @@ Anything the code needs to be correct belongs in the committed configuration.
 
 **Study.**
 1. [PIT](https://pitest.org/), the introduction page.
+
+---
+
+## 13. Account balances: adding once, and lost updates
+
+**The problem.** The balance of every account stayed at 0. Nothing told `account-service`
+that a transaction existed.
+
+**The decision.** `account-service` listens to `transaction.created` and adds the amount to
+the balance: plus for an income, minus for an expense. In one database transaction, it
+stores the event ID and changes the balance. Both are saved, or neither is.
+
+**Why add here, when budgets replace the total?** This is the best question to prepare,
+because both choices are right.
+
+| | Budget | Balance |
+|---|---|---|
+| Covers | one month, one category | the whole history |
+| Cost of recalculating | small | grows with every transaction |
+| Safe with duplicates because | the same total replaces itself | each event ID is stored |
+| Repairs itself after an error | yes | no |
+
+**Why not read the balance, add in Java, then save?** Two transactions can both read 100. One
+writes 110, the other writes 105, and the first 10 is lost. This is a *lost update*.
+`UPDATE accounts SET balance = balance + 10` is one statement: PostgreSQL locks the row, and
+the second update starts from the result of the first.
+
+**Why not call `account-service` over HTTP when a transaction is created?** The two services
+have two databases, so one database transaction can't cover both. If the service stopped
+between the two, the transaction would exist without changing the balance.
+
+**What it costs.**
+- The balance is a few seconds late. That is why it can't be used to refuse an expense.
+- It can become negative. The expense already happened, so refusing the event would only
+  make the balance wrong.
+- A wrong amount stays wrong. Real banks compare balances with the list of transactions
+  every day (reconciliation). FinSight doesn't do that yet.
+
+**Explain it in 30 seconds.**
+> The balance is a projection: account-service builds it from the events of
+> transaction-service. I add each amount with one atomic UPDATE, so simultaneous
+> transactions can't overwrite each other. I store the event ID in the same database
+> transaction, so a repeated event isn't counted twice. The price is that the balance is a
+> few seconds late.
+
+**Questions that usually follow.**
+- *Does the order of events matter?* No. 10 + 5 and 5 + 10 give the same balance, so events of
+  one account can be handled in any order.
+- *What if the service stops after updating the balance, before telling Kafka?* Kafka
+  delivers the event again. Its ID is already stored, so it is skipped.
+- *What if the account doesn't exist?* The event goes straight to the dead-letter topic, and
+  its ID is not stored, so it can be sent again after a repair.
+- *What about transactions made before this feature?* They count only if Kafka still has
+  them. Otherwise a one-time script must add them.
+
+**Study.**
+1. [Database per service](https://microservices.io/patterns/data/database-per-service.html). Why one transaction can't cover two services.
+2. [Locking and the lost update](https://vladmihalcea.com/a-beginners-guide-to-database-locking-and-the-lost-update-phenomena/), Vlad Mihalcea. The diagrams at the start are enough.
+3. [Transaction isolation](https://www.postgresql.org/docs/current/transaction-iso.html), PostgreSQL. Read "Read Committed" only.
+
+**In the code.** `BalanceService.apply`, `AccountRepository.addToBalance`, then
+`AccountBalanceTest`.

@@ -127,3 +127,21 @@ and configuration. Tests with mocks would have passed.
 
 **Price.** Docker is required, and each service needs about a minute to start its tests.
 Services are tested alone, so an event format that breaks a consumer would go unnoticed.
+
+## 13. Balances add each event, budgets replace the total
+
+**Problem.** Account balances stayed at 0 whatever happened.
+
+**Decision.** `account-service` consumes `transaction.created` and adds the amount to the
+balance, with one `UPDATE ... SET balance = balance + ?`. The event ID is stored in the same
+database transaction, so each event counts once.
+
+**Rejected.**
+- Recalculating like budgets do (decision 1). A budget covers one month, a balance covers the
+  whole history, so every event would mean summing every transaction ever made.
+- `transaction-service` calling `account-service` over HTTP. The two databases cannot share a
+  transaction, so a crash between them would leave a transaction without its effect.
+
+**Price.** The balance is a few seconds late, so it cannot be used to refuse an expense, and
+it may become negative. An amount that is added cannot repair itself the way a recalculated
+total does: a lost or wrong event stays wrong until someone corrects it.

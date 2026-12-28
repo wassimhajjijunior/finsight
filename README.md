@@ -33,9 +33,8 @@
 
 Users register, open accounts, record transactions, and set category budgets.
 When money moves, the system reacts asynchronously: the transaction is published as
-an event, affected budgets are recalculated, notifications are emailed, and the
-transaction is indexed for semantic
-retrieval by the AI assistant.
+an event, the account balance and affected budgets are updated, notifications are
+emailed, and the transaction is indexed for semantic retrieval by the AI assistant.
 
 The assistant answers questions like *"how much did I spend on food?"* by calling
 live services through **LLM tool calling**, and — when a funded embedding provider is
@@ -88,6 +87,9 @@ configured — augments answers with **retrieval** over the user's indexed histo
   Observability: Prometheus · Grafana · Zipkin · Loki / Promtail
 ```
 
+`account-service` and `budget-service` also consume `transaction.created` from Kafka, to
+update balances and budgets.
+
 ---
 
 ## Why microservices
@@ -139,7 +141,7 @@ the outbox and consumer idempotency rather than two-phase commit.
 |---|---|---|
 | `api-gateway` | Edge routing, JWT validation, rate limiting, correlation IDs | Redis |
 | `auth-service` | Registration, login, JWT issuance, refresh-token rotation | `auth-db` + Redis |
-| `account-service` | Accounts and ownership | `account-db` |
+| `account-service` | Accounts, ownership, balances updated from transaction events | `account-db` |
 | `transaction-service` | Transaction ledger, outbox relay, spending aggregation | `transaction-db` |
 | `budget-service` | Budgets updated from transaction events, threshold alerts, outbox relay | `budget-db` |
 | `ai-service` | LLM chat, tool calling, embeddings, Kafka indexing | `ai-db` (pgvector) |
@@ -296,7 +298,7 @@ The reasoning behind the main choices is in [docs/decisions.md](docs/decisions.m
 finsight/
 ├── api-gateway/            # Spring Cloud Gateway (WebFlux), JWT filter chain
 ├── auth-service/           # JWT issuance, refresh-token rotation in Redis
-├── account-service/        # accounts and ownership
+├── account-service/        # accounts, ownership, balances
 ├── transaction-service/    # ledger + transactional outbox
 ├── budget-service/         # budgets + outbox + threshold alerts
 ├── ai-service/             # LLM chat, tool calling, embeddings, Kafka consumer
@@ -352,7 +354,7 @@ Integration tests start one service with a real PostgreSQL, Kafka or Redis in
 |---|---|
 | `api-gateway` | forged identity headers, invalid tokens, login rate limit |
 | `auth-service` | single-use refresh tokens and unique emails under simultaneous requests |
-| `account-service` | a user cannot see another user's accounts |
+| `account-service` | account ownership, balances with duplicate and simultaneous events |
 | `transaction-service` | spending totals, transaction and event saved together, event sent to Kafka |
 | `budget-service` | updates from events, duplicates, retries, dead letters, circuit breaker, row lock |
 | `notification-service` | one email per event, failed emails recorded and retried, dead letters |
@@ -376,8 +378,10 @@ demonstrates.
   publishes them; the next step is `kind`/`k3d` → manifests → Argo CD.
 - **RBAC is propagated but not enforced.** The role claim reaches services as a
   header, but no endpoint checks it yet.
-- **Account balances are not updated by transactions.** The field exists; the
-  projection does not.
+- **Balances start with the events still in Kafka.** Transactions older than the topic are
+  not counted, and nothing compares a balance with the sum of its transactions.
+- **Transfers do not move money yet.** A `TRANSFER` transaction names one account and no
+  destination, so it leaves the balance unchanged.
 - **No test runs all services together.** Each service is tested alone, so nothing
   automated checks that an event published by one service still suits its consumers. The
   AI chat with a real model is not tested either.
