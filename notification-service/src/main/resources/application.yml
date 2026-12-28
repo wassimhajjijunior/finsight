@@ -13,7 +13,7 @@ spring:
         max-attempts: 6
       fail-fast: false
   kafka:
-    bootstrap-servers: ${spring.kafka.bootstrap-servers:localhost:29092}
+    bootstrap-servers: localhost:29092
     consumer:
       # A group with no committed offset starts from the oldest event. The default
       # (latest) skips everything published before the first connection.

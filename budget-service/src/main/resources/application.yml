@@ -25,7 +25,7 @@ spring:
         # Run the call on the request thread; the Feign timeouts above already bound it.
         disable-thread-pool: true
   kafka:
-    bootstrap-servers: ${spring.kafka.bootstrap-servers:localhost:29092}
+    bootstrap-servers: localhost:29092
     consumer:
       # A group with no committed offset starts from the oldest event. The default
       # (latest) skips everything published before the first connection.
