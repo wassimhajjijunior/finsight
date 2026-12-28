@@ -1,9 +1,9 @@
 package com.finsight.notificationservice;
 
+import com.finsight.notificationservice.support.IntegrationTest;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.SpringBootTest;
 
-@SpringBootTest
+@IntegrationTest
 class NotificationServiceApplicationTests {
 
 	@Test
