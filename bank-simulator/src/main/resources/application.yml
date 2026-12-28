@@ -1,0 +1,10 @@
+spring:
+  application:
+    name: bank-simulator
+
+server:
+  port: 8095
+
+bank:
+  # Must be longer than the read timeout of account-service
+  late-answer: 10s

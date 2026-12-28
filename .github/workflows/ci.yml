@@ -99,6 +99,7 @@ jobs:
           - budget-service
           - ai-service
           - notification-service
+          - bank-simulator
     steps:
       - uses: actions/checkout@v4
 
