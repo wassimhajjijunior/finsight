@@ -10,14 +10,17 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.client.RestTestClient;
 
+import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 /** transaction-service relies on these answers before it accepts a transaction. */
 @IntegrationTest
 class AccountOwnershipTest {
 
-    private record AccountView(UUID id) {
+    private record AccountView(UUID id, LocalDateTime createdAt) {
     }
 
     @LocalServerPort
@@ -34,12 +37,14 @@ class AccountOwnershipTest {
     @BeforeEach
     void ownerHasOneAccount() {
         client = RestTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
-        accountId = client.post().uri("/accounts")
+        AccountView created = client.post().uri("/accounts")
                 .header("X-User-Id", owner.toString())
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("name", "Main", "type", "CHECKING", "currency", "usd"))
                 .exchange().expectStatus().isCreated()
-                .expectBody(AccountView.class).returnResult().getResponseBody().id();
+                .expectBody(AccountView.class).returnResult().getResponseBody();
+        assertThat(created.createdAt()).isNotNull();
+        accountId = created.id();
     }
 
     @Test

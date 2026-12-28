@@ -67,9 +67,10 @@ class CreateTransactionTest {
 
     @Test
     void publishesTheEventToKafka() {
-        String transactionId = JsonPath.read(new String(
-                create("USD").expectStatus().isCreated()
-                        .expectBody().returnResult().getResponseBody()), "$.id");
+        String created = new String(create("USD").expectStatus().isCreated()
+                .expectBody().returnResult().getResponseBody());
+        String transactionId = JsonPath.read(created, "$.id");
+        assertThat((String) JsonPath.read(created, "$.createdAt")).isNotBlank();
 
         ConsumerRecord<String, String> event = awaitEvent(transactionId);
 

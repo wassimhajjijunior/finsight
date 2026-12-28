@@ -35,7 +35,8 @@ public class AccountService {
                 .currency(request.getCurrency().toUpperCase())
                 .build();
 
-        account = accountRepository.save(account);
+        // Flushed now, because createdAt is only set when the row is written
+        account = accountRepository.saveAndFlush(account);
         log.info("Account created: accountId={} userId={}",
                 account.getId(), userId);
 

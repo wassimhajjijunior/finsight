@@ -71,7 +71,8 @@ public class TransactionService {
                         : LocalDateTime.now())
                 .build();
 
-        transaction = transactionRepository.save(transaction);
+        // Flushed now, because createdAt is only set when the row is written
+        transaction = transactionRepository.saveAndFlush(transaction);
 
         log.info("Transaction created: txId={} userId={} amount={} type={}",
                 transaction.getId(), userId,
