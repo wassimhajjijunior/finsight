@@ -79,7 +79,8 @@ class CreateTransactionTest {
                 .containsEntry("userId", userId.toString())
                 .containsEntry("accountId", accountId.toString())
                 .containsEntry("type", "EXPENSE")
-                .containsEntry("category", "FOOD");
+                .containsEntry("category", "FOOD")
+                .containsEntry("transactionDate", "2026-01-15T12:00:00");
         assertThat((String) payload.get("eventId")).isNotBlank().isNotEqualTo(transactionId);
     }
 
@@ -105,7 +106,8 @@ class CreateTransactionTest {
                 .header("X-User-Id", userId.toString())
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("accountId", accountId, "type", "EXPENSE", "category", "FOOD",
-                        "amount", 12.5, "currency", currency))
+                        "amount", 12.5, "currency", currency,
+                        "transactionDate", "2026-01-15T12:00:00"))
                 .exchange();
     }
 
