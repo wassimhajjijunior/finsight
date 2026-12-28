@@ -336,6 +336,8 @@ services:
     depends_on:
       account-db:
         condition: service_healthy
+      kafka:
+        condition: service_healthy
       eureka-server:
         condition: service_started
     environment:
@@ -347,6 +349,7 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://account-db:5432/account_db
       SPRING_DATASOURCE_USERNAME: account_user
       SPRING_DATASOURCE_PASSWORD: account_pass
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     networks:
       - finsight-network
 

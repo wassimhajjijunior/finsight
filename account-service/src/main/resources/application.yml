@@ -12,6 +12,12 @@ spring:
         max-interval: 2000
         max-attempts: 6
       fail-fast: false
+  kafka:
+    bootstrap-servers: localhost:29092
+    consumer:
+      # A group with no committed offset starts from the oldest event. The default
+      # (latest) skips everything published before the first connection.
+      auto-offset-reset: earliest
 
 jwt:
   secret: ${JWT_SECRET:your-very-long-secret-key-minimum-256-bits-change-this-in-production}
