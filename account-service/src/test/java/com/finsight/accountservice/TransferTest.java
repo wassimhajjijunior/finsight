@@ -3,6 +3,7 @@ package com.finsight.accountservice;
 import com.finsight.accountservice.entity.Account;
 import com.finsight.accountservice.repository.AccountRepository;
 import com.finsight.accountservice.support.IntegrationTest;
+import com.finsight.accountservice.support.Simultaneously;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -13,16 +14,10 @@ import org.springframework.test.web.servlet.client.RestTestClient;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.CyclicBarrier;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.function.IntFunction;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -131,7 +126,7 @@ class TransferTest {
     void simultaneousCopiesOfOneRequest_moveTheMoneyOnce() throws Exception {
         UUID key = newKey();
 
-        List<Result> results = simultaneously(8, i -> transfer(checking, savings, "10", key));
+        List<Result> results = Simultaneously.run(8, i -> transfer(checking, savings, "10", key));
 
         assertThat(results).hasSize(8).containsOnly(results.getFirst());
         assertThat(results.getFirst().status()).isEqualTo(201);
@@ -140,7 +135,7 @@ class TransferTest {
 
     @Test
     void simultaneousTransfers_cannotSpendTheSameMoney() throws Exception {
-        List<Integer> statuses = simultaneously(8,
+        List<Integer> statuses = Simultaneously.run(8,
                 i -> transfer(checking, savings, "30", newKey()).status());
 
         assertThat(Collections.frequency(statuses, 201)).isEqualTo(3);
@@ -153,7 +148,7 @@ class TransferTest {
         transfer(checking, savings, "50", newKey());
 
         for (int round = 0; round < 10; round++) {
-            List<Integer> statuses = simultaneously(8, i -> i % 2 == 0
+            List<Integer> statuses = Simultaneously.run(8, i -> i % 2 == 0
                     ? transfer(checking, savings, "1", newKey()).status()
                     : transfer(savings, checking, "1", newKey()).status());
 
@@ -196,25 +191,5 @@ class TransferTest {
 
     private static UUID newKey() {
         return UUID.randomUUID();
-    }
-
-    /** The barrier makes every thread wait for the others, so the requests really overlap. */
-    private static <T> List<T> simultaneously(int times, IntFunction<T> request) throws Exception {
-        CyclicBarrier barrier = new CyclicBarrier(times);
-        try (ExecutorService executor = Executors.newFixedThreadPool(times)) {
-            List<Future<T>> futures = new ArrayList<>();
-            for (int i = 0; i < times; i++) {
-                int index = i;
-                futures.add(executor.submit(() -> {
-                    barrier.await();
-                    return request.apply(index);
-                }));
-            }
-            List<T> results = new ArrayList<>();
-            for (Future<T> future : futures) {
-                results.add(future.get());
-            }
-            return results;
-        }
     }
 }
