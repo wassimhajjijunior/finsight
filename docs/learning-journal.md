@@ -29,8 +29,10 @@ Step 1, tests:
 Step 2, events and sagas:
 
 - [ ] 13. Account balances: adding once, and lost updates
+- [ ] 14. Transfers: when a saga is not needed, and deadlocks
+- [ ] 15. Idempotency keys: a retry must not move money twice
 
-Study order: 1, 2, 5, 4, 10, 13, then the rest.
+Study order: 1, 2, 5, 4, 10, 13, 14, 15, then the rest.
 
 ---
 
@@ -512,3 +514,102 @@ between the two, the transaction would exist without changing the balance.
 
 **In the code.** `BalanceService.apply`, `AccountRepository.addToBalance`, then
 `AccountBalanceTest`.
+
+---
+
+## 14. Transfers: when a saga is not needed, and deadlocks
+
+**The problem.** A transfer changes two balances. If only one changes, money disappears or
+appears from nowhere.
+
+**The decision.** One database transaction locks both accounts, checks them, changes both
+balances and saves the transfer. If anything fails, nothing is saved.
+
+**Why not a saga?** A saga replaces a database transaction when the data is in several
+databases. Here both accounts are in `account-db`, so a normal transaction works, and it is
+simpler and safer. With a saga, there would be a moment when the money has left one account
+and not reached the other.
+
+**Why lock in ID order?** Imagine two transfers at the same moment, A to B and B to A:
+
+| Without a fixed order | With ID order |
+|---|---|
+| Transfer 1 locks A | Transfer 1 locks A |
+| Transfer 2 locks B | Transfer 2 wants A, so it waits |
+| Transfer 1 wants B and waits | Transfer 1 locks B, finishes, releases both |
+| Transfer 2 wants A and waits: **deadlock** | Transfer 2 continues |
+
+PostgreSQL notices a deadlock after one second and cancels one of the two, which the user
+sees as an error.
+
+**Why check the balance after locking?** Before the lock, 8 simultaneous transfers of 30 can
+all read a balance of 100 and all decide there is enough. After it, each one sees the result
+of the previous one, so 3 pass and 5 are refused.
+
+**What it costs.** Transfers that use the same account wait for each other. The balance may
+also be a few seconds late (topic 13), so an expense on its way can still bring it below zero.
+
+**Explain it in 30 seconds.**
+> Both accounts belong to the same service, so I used one local transaction. A saga would add
+> intermediate states and compensation for a problem I don't have. I lock both rows in ID
+> order to avoid deadlocks, and I check the balance after locking, so two transfers can't
+> spend the same money.
+
+**Questions that usually follow.**
+- *When would you need a saga?* When one step is in another database or another company. A
+  payment to an external bank is a good example: I can't include it in my transaction.
+- *Why pessimistic locking here?* Two transfers on one account are a real conflict, and
+  waiting a few milliseconds is better than failing and asking the client to retry.
+- *Why is there a `CHECK (amount > 0)` in the database when Java already checks it?* The
+  database is the last barrier. It also protects against a script or a future bug.
+
+**Study.**
+1. [Explicit locking](https://www.postgresql.org/docs/current/explicit-locking.html), PostgreSQL. Read "Deadlocks" again.
+2. [Saga](https://microservices.io/patterns/data/saga.html). Read it now, to see why this case doesn't need it.
+
+**In the code.** `TransferService.transfer`, `AccountRepository.findAllForUpdate`, then
+`TransferTest.oppositeTransfers_doNotBlockEachOther`.
+
+---
+
+## 15. Idempotency keys: a retry must not move money twice
+
+**The problem.** The user sends a transfer, the server does it, and the network cuts before
+the answer arrives. The application retries, and the money moves twice.
+
+**The decision.** The client creates a UUID for each transfer and sends it in the
+`Idempotency-Key` header. A retry uses the same key. The server stores the key with the
+transfer. If the key is already there, it returns the first transfer and moves nothing.
+
+**Why must the client create the key?** Only the client knows whether this is a retry or a
+second transfer of the same amount. For the server, the two requests look identical.
+
+**Three details that matter.**
+- The key is looked up *after* locking the accounts. Two copies arriving together would
+  otherwise both find nothing.
+- The same key with another amount is refused with 409. It is a bug in the client, and
+  returning the old transfer would hide it.
+- A refused transfer doesn't use up its key, so the client can retry with the same key once
+  there is enough money.
+
+**What it costs.** Every client must create and keep a key. The keys are stored with the
+transfers and are never deleted.
+
+**Explain it in 30 seconds.**
+> POST is not idempotent, and networks fail. So the client sends a unique key with each
+> transfer, and I store it with a unique constraint. A retry returns the first result. It is
+> the same idea as the event ID in my Kafka consumers: at-least-once delivery, plus
+> deduplication.
+
+**Questions that usually follow.**
+- *Which HTTP methods are already idempotent?* GET, PUT and DELETE: repeating them leaves the
+  same state. POST is not.
+- *How does Stripe do it?* The same way, with the same header. It keeps keys for at least 24
+  hours.
+
+**Study.**
+1. [Designing robust APIs with idempotency](https://stripe.com/blog/idempotency), Stripe. Short, and the best text on this topic.
+2. [Idempotent requests](https://docs.stripe.com/api/idempotent_requests), Stripe API reference.
+
+**In the code.** `TransferController`, `TransferService.replay`,
+`V3__create_transfers_table.sql`.

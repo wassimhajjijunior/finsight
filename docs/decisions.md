@@ -145,3 +145,21 @@ database transaction, so each event counts once.
 **Price.** The balance is a few seconds late, so it cannot be used to refuse an expense, and
 it may become negative. An amount that is added cannot repair itself the way a recalculated
 total does: a lost or wrong event stays wrong until someone corrects it.
+
+## 14. Transfers between own accounts are one local transaction
+
+**Problem.** Money could not be moved between two accounts.
+
+**Decision.** Both accounts are in `account-db`, so one database transaction updates the two
+balances and saves the transfer. The rows are locked in ID order. The client sends an
+`Idempotency-Key`, so a repeated request returns the first transfer.
+
+**Rejected.**
+- A saga. It exists to coordinate several databases, and here there is only one. It would
+  add intermediate states and refunds that a transaction makes unnecessary.
+- Locking the source account first, then the destination. Two opposite transfers would each
+  hold one lock and wait for the other (a deadlock).
+
+**Price.** Transfers of one account run one after the other. "Insufficient funds" is decided on
+a balance that may be a few seconds late (decision 13), so an account can still go below zero
+if an expense is on its way.

@@ -141,7 +141,7 @@ the outbox and consumer idempotency rather than two-phase commit.
 |---|---|---|
 | `api-gateway` | Edge routing, JWT validation, rate limiting, correlation IDs | Redis |
 | `auth-service` | Registration, login, JWT issuance, refresh-token rotation | `auth-db` + Redis |
-| `account-service` | Accounts, ownership, balances updated from transaction events | `account-db` |
+| `account-service` | Accounts, balances updated from transaction events, transfers | `account-db` |
 | `transaction-service` | Transaction ledger, outbox relay, spending aggregation | `transaction-db` |
 | `budget-service` | Budgets updated from transaction events, threshold alerts, outbox relay | `budget-db` |
 | `ai-service` | LLM chat, tool calling, embeddings, Kafka indexing | `ai-db` (pgvector) |
@@ -210,6 +210,13 @@ curl -X POST http://localhost:8080/api/auth/register \
 # authenticated call — replace <token> with the accessToken from the response
 curl http://localhost:8080/api/accounts \
   -H "Authorization: Bearer <token>"
+
+# move money between two of your accounts; send the same key again when retrying
+curl -X POST http://localhost:8080/api/accounts/<from-account-id>/transfers \
+  -H "Authorization: Bearer <token>" \
+  -H "Idempotency-Key: <a-new-uuid>" \
+  -H 'Content-Type: application/json' \
+  -d '{"toAccountId":"<to-account-id>","amount":25}'
 ```
 
 ### Endpoints
@@ -354,7 +361,7 @@ Integration tests start one service with a real PostgreSQL, Kafka or Redis in
 |---|---|
 | `api-gateway` | forged identity headers, invalid tokens, login rate limit |
 | `auth-service` | single-use refresh tokens and unique emails under simultaneous requests |
-| `account-service` | account ownership, balances with duplicate and simultaneous events |
+| `account-service` | account ownership, balances with duplicate and simultaneous events, transfers |
 | `transaction-service` | spending totals, transaction and event saved together, event sent to Kafka |
 | `budget-service` | updates from events, duplicates, retries, dead letters, circuit breaker, row lock |
 | `notification-service` | one email per event, failed emails recorded and retried, dead letters |
@@ -380,8 +387,8 @@ demonstrates.
   header, but no endpoint checks it yet.
 - **Balances start with the events still in Kafka.** Transactions older than the topic are
   not counted, and nothing compares a balance with the sum of its transactions.
-- **Transfers do not move money yet.** A `TRANSFER` transaction names one account and no
-  destination, so it leaves the balance unchanged.
+- **`TRANSFER` transactions do not move money.** They name one account and no destination.
+  Use the transfer endpoint, which moves money between two accounts of the same user.
 - **No test runs all services together.** Each service is tested alone, so nothing
   automated checks that an event published by one service still suits its consumers. The
   AI chat with a real model is not tested either.
