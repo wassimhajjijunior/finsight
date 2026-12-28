@@ -113,3 +113,17 @@ format.
 A transaction in another currency is rejected with 400, because adding euros to dollars
 gives a meaningless total. Supporting several currencies would need exchange rates stored
 with each transaction.
+
+## 12. Tests use real infrastructure
+
+**Problem.** The bugs fixed so far were in SQL, Redis commands, transactions, date formats
+and configuration. Tests with mocks would have passed.
+
+**Decision.** Each service is tested as a whole, with the image versions of
+`docker-compose.yml` in Testcontainers. Other services are replaced by an HTTP stub.
+
+**Rejected.** An in-memory database such as H2. It has no PostgreSQL enums, `ON CONFLICT` or
+`pgvector`, so the tests would check another system than the one that runs.
+
+**Price.** Docker is required, and each service needs about a minute to start its tests.
+Services are tested alone, so an event format that breaks a consumer would go unnoticed.

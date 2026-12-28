@@ -20,8 +20,13 @@ Step 0, core fixes:
 - [ ] 8. The gateway as a trust boundary
 - [ ] 9. Date ranges
 
-Study order: 1, 2, 5, 4, then the rest. The first four come up most in microservices
-interviews.
+Step 1, tests:
+
+- [ ] 10. What to test in a microservice, and with what
+- [ ] 11. Testing Kafka and simultaneous requests
+- [ ] 12. Proving that a test can fail
+
+Study order: 1, 2, 5, 4, 10, then the rest.
 
 ---
 
@@ -318,3 +323,121 @@ ended at `23:59:59`, and Feign's default date format dropped the seconds.
 > that follow each other never overlap or leave a gap.
 
 **In the code.** `TransactionRepository`, `TransactionClient`.
+
+---
+
+## 10. What to test in a microservice, and with what
+
+**The problem.** The project had 17 automated tests, all about the format of error
+messages. Every bug above passed them.
+
+**The decision.** Most tests start one whole service with its real PostgreSQL, Kafka or
+Redis in Docker, through Testcontainers. The other services are replaced by a stub.
+
+**Why not unit tests with mocks?** The bugs were not in the Java logic. They were in an SQL
+query, a Redis command, a transaction, a date format and a configuration file. A mock of
+the repository would have returned whatever I told it to, and the test would have passed.
+
+**Why not H2, an in-memory database?** H2 is not PostgreSQL. This project uses enum types,
+`JSONB`, `ON CONFLICT` and `pgvector`, and the tests should use what production uses.
+
+**What it costs.** Docker must be running, and a service takes about a minute to start for
+its tests. To limit that, all tests of one service share the same containers.
+
+**Explain it in 30 seconds.**
+> In a microservice, most of the risk is where the code meets the database, the broker and
+> other services, so that is where I put most of my tests. Testcontainers starts the same
+> image versions as my Docker Compose file. I stub the other services over real HTTP, so
+> timeouts, date formats and the circuit breaker are tested too.
+
+**Questions that usually follow.**
+- *Isn't that against the test pyramid?* The pyramid suits a large application with a lot of
+  logic. Small services with little logic often use the "honeycomb": few unit tests, many
+  integration tests, few end-to-end tests.
+- *How do tests stay independent if they share a database?* Each test creates its own random
+  user, so it never sees another test's data. Nothing needs to be cleaned.
+- *What is missing?* A contract test. Nothing automated checks that the event written by
+  `transaction-service` is still readable by `budget-service`.
+- *Why an annotation, `@IntegrationTest`?* Spring reuses a started application when the test
+  configuration is identical. One annotation keeps it identical.
+
+**Study.**
+1. Video: [Spring Boot Testcontainers](https://www.youtube.com/watch?v=erp-7MCK5BU), Dan Vega. Start here.
+2. [Testcontainers in Spring Boot](https://docs.spring.io/spring-boot/reference/testing/testcontainers.html). Focus on `@ServiceConnection`.
+3. [Testing of Microservices](https://engineering.atspotify.com/2018/01/testing-of-microservices), Spotify. The honeycomb.
+4. [The Practical Test Pyramid](https://martinfowler.com/articles/practical-test-pyramid.html). Long, read the first half.
+5. [Context caching](https://docs.spring.io/spring-framework/reference/testing/testcontext-framework/ctx-management/caching.html), Spring.
+
+**In the code.** `support/IntegrationTest.java` in each service, then
+`SpendingSummaryTest` (the easiest one) and `BudgetUpdateTest`.
+
+---
+
+## 11. Testing Kafka and simultaneous requests
+
+**The problem.** After an event is published, the result arrives later. And a race condition
+only shows when requests really overlap.
+
+**The decision.**
+- For events, Awaitility checks again and again until the result is right, or fails after
+  15 seconds. There is no `Thread.sleep` to guess how long it takes.
+- For races, a `CyclicBarrier` holds all threads and releases them at the same moment.
+- For the row lock, the stub answers the first request slowly. The second one would
+  overtake it without the lock, so the order is controlled and not left to luck.
+
+**Why not `Thread.sleep(5000)`?** Too short on a slow machine, and the test fails for no
+reason. Too long everywhere else, and every run wastes time.
+
+**Explain it in 30 seconds.**
+> I test asynchronous code by waiting for a result, not for a duration. To check that
+> something does *not* happen, like a second email, I publish one more event on the same
+> partition. Kafka keeps the order, so when the last event is done, the earlier ones are too.
+
+**Questions that usually follow.**
+- *What is a flaky test?* One that sometimes fails with the same code. People stop trusting
+  it, then stop trusting all the tests.
+- *Can a race test pass by luck?* Yes. It can miss a race, but it can't invent one. That is
+  why the row lock test controls the order.
+
+**Study.**
+1. [Eradicating Non-Determinism in Tests](https://martinfowler.com/articles/nonDeterminism.html), Martin Fowler. Read "Asynchronous Behavior".
+2. [Awaitility usage](https://github.com/awaitility/awaitility/wiki/Usage), for reference.
+
+**In the code.** `AuthFlowTest.simultaneously`,
+`BudgetUpdateTest.slowRecalculationCannotOverwriteANewerTotal`,
+`NotificationTest.sameEventTwice_sendsOneEmail`.
+
+---
+
+## 12. Proving that a test can fail
+
+**The problem.** A new test that is green proves little: it may be checking nothing.
+
+**The decision.** After writing the tests, I put the old bugs back in a copy of the project
+and checked that the right test turned red.
+
+**What it found.** Git ignores `local-overrides.yml`, so the copy didn't contain it. Two
+services broke, for reasons that had nothing to do with the bugs I put back:
+
+- `transaction-service` didn't start. `application.yml` had a setting that referred to
+  itself: `bootstrap-servers: ${spring.kafka.bootstrap-servers:...}`.
+- `ai-service` wrote embeddings to a table that doesn't exist. The right table name was only
+  in my local file, so in Docker, indexing for the AI search failed every time.
+
+**The lesson.** A local file that Git ignores should hold secrets and addresses, nothing else.
+Anything the code needs to be correct belongs in the committed configuration.
+
+**Explain it in 30 seconds.**
+> I don't trust a test until I have seen it fail, so I put each bug back in a clean copy and
+> check that a test catches it. The clean copy also showed that two services only worked on
+> my machine, thanks to a file that Git ignores. Now CI runs every test from a fresh clone, so
+> that kind of bug can't stay hidden.
+
+**Questions that usually follow.**
+- *Isn't code coverage enough?* Coverage says a line ran, not that anyone checked its
+  result. A test with no assertion can give 100%.
+- *Can this be automated?* Yes, with PIT. It changes the code in small ways and reports the
+  changes that no test noticed.
+
+**Study.**
+1. [PIT](https://pitest.org/), the introduction page.

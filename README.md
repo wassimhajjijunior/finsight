@@ -332,19 +332,31 @@ src/main/java/com/finsight/<service>/
 GitHub Actions runs four jobs on every push and pull request:
 
 1. **Build** — compiles and packages all modules.
-2. **Contract tests** — standalone `@RestControllerAdvice` tests asserting the shared
-   error shape `{"detail":{"message","code","field"}}`. No database or broker needed.
+2. **Tests** — every test in every module.
 3. **Secret scan** — gitleaks over tracked files.
-4. **Images** — builds every service image and publishes to GHCR on `main`.
+4. **Images** — builds every service image once the tests pass, and publishes to GHCR
+   on `main`.
 
-Run the contract tests locally:
+Run the tests locally (Docker must be running):
 
 ```bash
-mvn test -Dtest=GlobalExceptionHandlerTest -DfailIfNoTests=false
+mvn test                                # everything
+mvn test -DexcludedGroups=integration   # only the fast tests, no Docker
 ```
 
-The remaining `contextLoads` tests require live infrastructure and are not part of
-the CI gate.
+Integration tests start one service with a real PostgreSQL, Kafka or Redis in
+[Testcontainers](https://java.testcontainers.org/), using the image versions from
+`docker-compose.yml`. Other services are replaced by a stub. They cover:
+
+| Service | What is tested |
+|---|---|
+| `api-gateway` | forged identity headers, invalid tokens, login rate limit |
+| `auth-service` | single-use refresh tokens and unique emails under simultaneous requests |
+| `account-service` | a user cannot see another user's accounts |
+| `transaction-service` | spending totals, transaction and event saved together, event sent to Kafka |
+| `budget-service` | updates from events, duplicates, retries, dead letters, circuit breaker, row lock |
+| `notification-service` | one email per event, failed emails recorded and retried, dead letters |
+| `ai-service` | indexing once per event, retry, search limited to the user's own data |
 
 ---
 
@@ -366,8 +378,9 @@ demonstrates.
   header, but no endpoint checks it yet.
 - **Account balances are not updated by transactions.** The field exists; the
   projection does not.
-- **Business logic has no automated tests.** Outbox, deduplication, retries and budget
-  updates were checked by hand against running containers, not in CI.
+- **No test runs all services together.** Each service is tested alone, so nothing
+  automated checks that an event published by one service still suits its consumers. The
+  AI chat with a real model is not tested either.
 - **Tracing covers `ai-service` only.** The other services lack the Spring Boot 4 Zipkin
   starter, and no service reads the correlation ID set by the gateway.
 - **Logs do not reach Loki.** Promtail reads files that the services do not write in
