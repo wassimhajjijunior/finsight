@@ -13,7 +13,17 @@ spring:
         max-attempts: 6
       fail-fast: false
   kafka:
-    bootstrap-servers: ${spring.kafka.bootstrap-servers:localhost:29092}
+    bootstrap-servers: localhost:29092
+    consumer:
+      # A group with no committed offset starts from the oldest event. The default
+      # (latest) skips everything published before the first connection.
+      auto-offset-reset: earliest
+  mail:
+    properties:
+      # JavaMail waits forever by default: one stuck mail server would block the consumer
+      mail.smtp.connectiontimeout: 5000
+      mail.smtp.timeout: 5000
+      mail.smtp.writetimeout: 5000
 
 eureka:
   client:

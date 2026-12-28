@@ -4,6 +4,7 @@ import feign.FeignException;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.cloud.client.circuitbreaker.NoFallbackAvailableException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -122,9 +123,22 @@ public class GlobalExceptionHandler {
     /**
      * Feign failures against transaction-service.
      *
-     * transaction-service calls are protected by a Resilience4j fallback,
-     * so this handler is a safety net for failures that escape it.
+     * The circuit breaker wraps them in NoFallbackAvailableException.
      */
+    @ExceptionHandler(NoFallbackAvailableException.class)
+    public ResponseEntity<ApiErrorResponse> handleCircuitBreaker(
+            NoFallbackAvailableException ex) {
+
+        if (ex.getCause() instanceof FeignException feignException) {
+            return handleFeign(feignException);
+        }
+
+        // Circuit open, or no connection to transaction-service
+        log.error("transaction-service call failed", ex);
+        return build(HttpStatus.SERVICE_UNAVAILABLE,
+                "Upstream service unavailable", "SERVICE_UNAVAILABLE", null);
+    }
+
     @ExceptionHandler(FeignException.class)
     public ResponseEntity<ApiErrorResponse> handleFeign(FeignException ex) {
         int status = ex.status();

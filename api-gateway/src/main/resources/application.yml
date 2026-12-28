@@ -15,6 +15,12 @@ spring:
                 - Path=/api/auth/**
               filters:
                 - StripPrefix=1
+                # Slows password guessing: 10 requests at once, then 1 per second per IP.
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: 1
+                    redis-rate-limiter.burstCapacity: 10
+                    key-resolver: "#{@userKeyResolver}"
             - id: account-route
               uri: lb://account-service
               predicates:
@@ -39,6 +45,12 @@ spring:
                 - Path=/api/ai/**
               filters:
                 - StripPrefix=1
+                # Every chat message costs LLM tokens.
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: 1
+                    redis-rate-limiter.burstCapacity: 10
+                    key-resolver: "#{@userKeyResolver}"
 
 management:
   endpoints:

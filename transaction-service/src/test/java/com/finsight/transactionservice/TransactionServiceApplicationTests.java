@@ -1,9 +1,9 @@
 package com.finsight.transactionservice;
 
+import com.finsight.transactionservice.support.IntegrationTest;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.SpringBootTest;
 
-@SpringBootTest
+@IntegrationTest
 class TransactionServiceApplicationTests {
 
     @Test

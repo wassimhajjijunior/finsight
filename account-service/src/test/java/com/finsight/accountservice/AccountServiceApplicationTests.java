@@ -1,9 +1,9 @@
 package com.finsight.accountservice;
 
+import com.finsight.accountservice.support.IntegrationTest;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.SpringBootTest;
 
-@SpringBootTest
+@IntegrationTest
 class AccountServiceApplicationTests {
 
     @Test

@@ -2,6 +2,7 @@ package com.finsight.transactionservice.controller;
 
 import com.finsight.transactionservice.dto.CreateTransactionRequest;
 import com.finsight.transactionservice.dto.TransactionResponse;
+import com.finsight.transactionservice.entity.Transaction;
 import com.finsight.transactionservice.service.TransactionService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -57,7 +58,7 @@ public class TransactionController {
     public ResponseEntity<BigDecimal> getSpendingSummary(
             @RequestHeader("X-User-Id") UUID userId,
             @RequestParam("accountId") UUID accountId,
-            @RequestParam("category") String category,
+            @RequestParam("category") Transaction.TransactionCategory category,
             @RequestParam("startDate") LocalDateTime startDate,
             @RequestParam("endDate") LocalDateTime endDate) {
 

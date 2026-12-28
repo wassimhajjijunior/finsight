@@ -1,9 +1,9 @@
 package com.finsight.budgetservice;
 
+import com.finsight.budgetservice.support.IntegrationTest;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.SpringBootTest;
 
-@SpringBootTest
+@IntegrationTest
 class BudgetServiceApplicationTests {
 
     @Test

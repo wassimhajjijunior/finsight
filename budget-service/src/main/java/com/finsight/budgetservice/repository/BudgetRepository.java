@@ -1,7 +1,9 @@
 package com.finsight.budgetservice.repository;
 
 import com.finsight.budgetservice.entity.Budget;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -19,14 +21,26 @@ public interface BudgetRepository extends JpaRepository<Budget, UUID> {
 
     Optional<Budget> findByIdAndUserId(UUID id, UUID userId);
 
-    // Find active budgets for a user in a specific category
-    // Used when a transaction comes in to check which budgets are affected
+    // The two queries below lock the rows until the transaction ends, so two
+    // recalculations of one budget run one after the other. Without the lock, the
+    // slower one could overwrite a newer total with an older one.
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT b FROM Budget b WHERE b.id = :id AND b.userId = :userId")
+    Optional<Budget> findByIdAndUserIdForUpdate(
+            @Param("id") UUID id, @Param("userId") UUID userId);
+
+    // Budgets affected by a new transaction. The fixed order prevents deadlocks
+    // between two transactions that lock the same budgets.
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT b FROM Budget b WHERE b.userId = :userId " +
+            "AND b.accountId = :accountId " +
             "AND b.category = :category " +
             "AND b.periodStart <= :date " +
-            "AND b.periodEnd >= :date")
-    List<Budget> findActiveBudgetsForCategory(
+            "AND b.periodEnd >= :date " +
+            "ORDER BY b.id")
+    List<Budget> findActiveBudgetsForUpdate(
             @Param("userId") UUID userId,
+            @Param("accountId") UUID accountId,
             @Param("category") Budget.BudgetCategory category,
             @Param("date") LocalDate date
     );

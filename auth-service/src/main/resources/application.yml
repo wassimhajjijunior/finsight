@@ -27,7 +27,8 @@ spring:
 jwt:
   # No default: required at runtime when local-overrides.yml is absent (the Docker image never ships it)
   secret: ${JWT_SECRET}
-  expiration: 86400000
+  # 15 minutes. An access token cannot be revoked, so its lifetime is the damage window.
+  expiration: 900000
   refresh-expiration: 604800000
 
 eureka:

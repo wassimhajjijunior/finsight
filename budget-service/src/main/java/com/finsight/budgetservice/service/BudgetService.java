@@ -10,8 +10,9 @@ import com.finsight.budgetservice.repository.OutboxEventRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
-import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -31,7 +32,6 @@ public class BudgetService {
 
     private final BudgetRepository budgetRepository;
     private final TransactionClient transactionClient;
-    private final KafkaTemplate<String, Object> kafkaTemplate;
 
     private final OutboxEventRepository outboxEventRepository;
     private final ObjectMapper objectMapper;
@@ -55,7 +55,20 @@ public class BudgetService {
                 .alertSent(false)
                 .build();
 
-        budget = budgetRepository.save(budget);
+        try {
+            budget = budgetRepository.saveAndFlush(budget);
+        } catch (DataIntegrityViolationException e) {
+            if (e.getCause() instanceof ConstraintViolationException violation
+                    && violation.getKind() == ConstraintViolationException.ConstraintKind.UNIQUE) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "A budget already exists for this account, category and period");
+            }
+            throw e;
+        }
+
+        // The period may already contain transactions
+        recalculateSpending(budget);
+
         log.info("Budget created: budgetId={} userId={} category={}",
                 budget.getId(), userId, budget.getCategory());
 
@@ -81,47 +94,64 @@ public class BudgetService {
     }
 
     /**
-     * Refresh budget spending from transaction-service.
-     *
-     * This is protected by Resilience4j circuit breaker.
-     * If transaction-service is down, the fallback returns BigDecimal.ZERO
-     * — budget shows 0 spent, not an error.
-     *
-     * Called on demand when user views their budget,
-     * or on a schedule to keep budgets current.
+     * Recalculate one budget on demand. Budgets normally update themselves
+     * through {@link #recalculateAffectedBudgets}; this is the manual repair.
      */
     @Transactional
     public BudgetResponse refreshBudgetSpending(
             UUID budgetId, UUID userId) {
 
         Budget budget = budgetRepository
-                .findByIdAndUserId(budgetId, userId)
+                .findByIdAndUserIdForUpdate(budgetId, userId)
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "Budget not found"));
 
-        // Feign call — protected by circuit breaker via fallback
+        recalculateSpending(budget);
+        return toResponse(budget);
+    }
+
+    /**
+     * Update every budget that a new transaction counts towards.
+     * Called for each transaction.created event.
+     */
+    @Transactional
+    public void recalculateAffectedBudgets(UUID userId, UUID accountId,
+                                           Budget.BudgetCategory category,
+                                           LocalDate transactionDate) {
+        budgetRepository
+                .findActiveBudgetsForUpdate(userId, accountId, category, transactionDate)
+                .forEach(this::recalculateSpending);
+    }
+
+    /**
+     * Replace the spent amount with the total computed by transaction-service.
+     *
+     * Replacing, rather than adding the new amount, makes a repeated or
+     * out-of-order event harmless: the result is the same total.
+     *
+     * If the call fails, the exception rolls the transaction back and the
+     * budget keeps its last known value.
+     */
+    private void recalculateSpending(Budget budget) {
         BigDecimal spent = transactionClient.getCategorySpending(
-                userId.toString(),
+                budget.getUserId().toString(),
                 budget.getAccountId(),
                 budget.getCategory().name(),
                 budget.getPeriodStart().atStartOfDay(),
-                budget.getPeriodEnd().atTime(23, 59, 59)
+                // Exclusive end, so the whole last day counts
+                budget.getPeriodEnd().plusDays(1).atStartOfDay()
         );
 
-        boolean thresholdWasExceeded = budget.isThresholdExceeded();
         budget.setSpentAmount(spent);
 
-        // Check if threshold is now exceeded and alert not yet sent
-        if (budget.isThresholdExceeded() && !thresholdWasExceeded) {
+        // isThresholdExceeded() is false once the alert was sent
+        if (budget.isThresholdExceeded()) {
             publishThresholdAlert(budget);
             budget.setAlertSent(true);
         }
 
-        budget = budgetRepository.save(budget);
-        log.info("Budget refreshed: budgetId={} spent={} limit={}",
-                budgetId, spent, budget.getAmountLimit());
-
-        return toResponse(budget);
+        log.info("Budget recalculated: budgetId={} spent={} limit={}",
+                budget.getId(), spent, budget.getAmountLimit());
     }
 
     /**
@@ -131,7 +161,7 @@ public class BudgetService {
     private void publishThresholdAlert(Budget budget) {
         try {
             Map<String, Object> eventData = Map.ofEntries(
-                    Map.entry("evenId", UUID.randomUUID().toString()),
+                    Map.entry("eventId", UUID.randomUUID().toString()),
                     Map.entry("eventType", "budget.threshold.exceeded"),
                     Map.entry("budgetId", budget.getId().toString()),
                     Map.entry("userId", budget.getUserId().toString()),

@@ -38,13 +38,16 @@ public interface TransactionRepository
     List<Object[]> sumExpensesByCategory(
             @Param("userId") UUID userId, @Param("start") LocalDateTime start, @Param("end") LocalDateTime end);
 
-    // Total spending in a date range — used by budget-service via Feign
+    // Total spending for one category, from start (inclusive) to end (exclusive)
+    // Used by budget-service via Feign
     @Query("SELECT COALESCE(SUM(t.amount), 0) FROM Transaction t " +
             "WHERE t.userId = :userId " +
             "AND t.accountId = :accountId " +
+            "AND t.category = :category " +
             "AND t.type = 'EXPENSE' " +
-            "AND t.transactionDate BETWEEN :start AND :end")
-    BigDecimal sumExpensesByAccountAndDateRange(
+            "AND t.transactionDate >= :start AND t.transactionDate < :end")
+    BigDecimal sumExpensesByAccountCategoryAndDateRange(
             @Param("userId") UUID userId, @Param("accountId") UUID accountId,
+            @Param("category") Transaction.TransactionCategory category,
             @Param("start") LocalDateTime start, @Param("end") LocalDateTime end);
 }

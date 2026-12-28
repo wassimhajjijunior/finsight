@@ -50,6 +50,11 @@ spring:
       embedding:
         options:
           model: BAAI/bge-base-en-v1.5
+    vectorstore:
+      pgvector:
+        # The table created by Flyway. Spring AI's default is vector_store, which does not exist.
+        table-name: transaction_embeddings
+        distance-type: COSINE_DISTANCE
 
 management:
   tracing:

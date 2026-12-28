@@ -6,10 +6,13 @@ import com.finsight.authservice.exception.AuthException;
 import com.finsight.authservice.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Locale;
 import java.util.UUID;
 
 @Slf4j
@@ -32,14 +35,16 @@ public class AuthService {
     @Transactional
     public AuthResponse register(RegisterRequest request) {
 
+        String email = normalizeEmail(request.getEmail());
+
         // Check for duplicate email
-        if (userRepository.existsByEmail(request.getEmail())) {
+        if (userRepository.existsByEmail(email)) {
             throw AuthException.emailAlreadyExists();
         }
 
         // Build user entity — password is hashed before saving
         User user = User.builder()
-                .email(request.getEmail().toLowerCase().trim())
+                .email(email)
                 .password(passwordEncoder.encode(request.getPassword()))
                 .firstName(request.getFirstName())
                 .lastName(request.getLastName())
@@ -47,7 +52,17 @@ public class AuthService {
                 .enabled(true)
                 .build();
 
-        user = userRepository.save(user);
+        // Two simultaneous registrations can both pass the check above.
+        // The UNIQUE constraint decides, and the loser gets the same 409.
+        try {
+            user = userRepository.saveAndFlush(user);
+        } catch (DataIntegrityViolationException e) {
+            if (e.getCause() instanceof ConstraintViolationException violation
+                    && violation.getKind() == ConstraintViolationException.ConstraintKind.UNIQUE) {
+                throw AuthException.emailAlreadyExists();
+            }
+            throw e;
+        }
         log.info("New user registered: userId={} email={}",
                 user.getId(), user.getEmail());
 
@@ -71,7 +86,7 @@ public class AuthService {
 
         // Find user — same error whether email or password is wrong
         User user = userRepository.findByEmail(
-                        request.getEmail().toLowerCase().trim())
+                        normalizeEmail(request.getEmail()))
                 .orElseThrow(AuthException::invalidCredentials);
 
         // Verify password against BCrypt hash
@@ -92,16 +107,14 @@ public class AuthService {
     /**
      * Issue new accessToken using a valid refreshToken.
      * Steps:
-     * 1. Validate refreshToken exists in Redis (not expired, not revoked)
+     * 1. Consume the refreshToken: read and delete it atomically, so it works once
      * 2. Load user from DB to get latest role/status
-     * 3. Revoke old refreshToken — rotation prevents replay attacks
-     * 4. Issue new accessToken + new refreshToken
+     * 3. Issue new accessToken + new refreshToken
      */
     @Transactional(readOnly = true)
     public AuthResponse refresh(RefreshRequest request) {
 
-        // Validate refresh token against Redis
-        String userId = tokenService.validateRefreshToken(
+        String userId = tokenService.consumeRefreshToken(
                 request.getRefreshToken());
 
         if (userId == null) {
@@ -115,10 +128,6 @@ public class AuthService {
         if (!user.isEnabled()) {
             throw AuthException.accountDisabled();
         }
-
-        // Rotate refresh token — old one is revoked, new one issued
-        // This means a stolen refresh token can only be used once
-        tokenService.revokeRefreshToken(request.getRefreshToken());
 
         log.info("Token refreshed for userId={}", user.getId());
         return buildAuthResponse(user);
@@ -136,6 +145,10 @@ public class AuthService {
         log.info("User logged out — refresh token revoked");
     }
 
+    private String normalizeEmail(String email) {
+        return email.trim().toLowerCase(Locale.ROOT);
+    }
+
     private AuthResponse buildAuthResponse(User user) {
         String accessToken = tokenService.generateAccessToken(user);
         String refreshToken = tokenService.generateRefreshToken(user);
@@ -144,7 +157,7 @@ public class AuthService {
                 .accessToken(accessToken)
                 .refreshToken(refreshToken)
                 .tokenType("Bearer")
-                .expiresIn(900) // 15 minutes in seconds
+                .expiresIn(tokenService.getAccessTokenTtlSeconds())
                 .userId(user.getId().toString())
                 .email(user.getEmail())
                 .role(user.getRole().name())
