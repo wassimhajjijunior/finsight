@@ -1,9 +1,9 @@
 package com.finsight.aiservice;
 
+import com.finsight.aiservice.support.IntegrationTest;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.SpringBootTest;
 
-@SpringBootTest
+@IntegrationTest
 class AiServiceApplicationTests {
 
     @Test
