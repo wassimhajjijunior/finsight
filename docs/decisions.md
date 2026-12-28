@@ -163,3 +163,31 @@ balances and saves the transfer. The rows are locked in ID order. The client sen
 **Price.** Transfers of one account run one after the other. "Insufficient funds" is decided on
 a balance that may be a few seconds late (decision 13), so an account can still go below zero
 if an expense is on its way.
+
+## 15. A payment to another bank is a saga run by `account-service`
+
+**Problem.** A payment changes our database and the bank's. One transaction cannot cover both.
+
+**Decision.** Three steps, recorded in the `payments` table:
+
+1. One transaction takes the money and saves the payment as `PENDING`. The client gets 202.
+2. A job sends the payment to the bank, with the payment ID as the idempotency key.
+3. If the bank accepts, the payment becomes `COMPLETED`. If it refuses, one transaction marks
+   it `REFUNDED` and gives the money back.
+
+Only an answer that says accepted or refused counts. After a timeout or an error, the
+payment stays `PENDING` and the same request is sent again, less and less often.
+
+**Rejected.**
+- Refunding after a timeout. The bank may have paid, and then the money exists twice.
+- Calling the bank before saving anything. After a crash, nobody would know about the payment.
+- Calling the bank inside the transaction. A slow bank would hold database connections until
+  none are left, and a rollback would not cancel what the bank did.
+- A separate `payment-service`. Taking the money and saving the payment would no longer be one
+  transaction, so the first step would need messages and a compensation too.
+- Choreography (services reacting to each other's events). There is only one service here, and
+  the state of a payment is easier to read in one table.
+
+**Price.** The client must ask for the result. Payments are sent one after the other, so a bank
+that times out slows down the others. A payment without a decision stays `PENDING`, and
+someone must notice it.

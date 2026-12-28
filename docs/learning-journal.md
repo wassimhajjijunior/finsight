@@ -31,8 +31,10 @@ Step 2, events and sagas:
 - [ ] 13. Account balances: adding once, and lost updates
 - [ ] 14. Transfers: when a saga is not needed, and deadlocks
 - [ ] 15. Idempotency keys: a retry must not move money twice
+- [ ] 16. The payment saga: undoing a step instead of rolling back
+- [ ] 17. Timeouts: "I don't know" is not "it failed"
 
-Study order: 1, 2, 5, 4, 10, 13, 14, 15, then the rest.
+Study order: 1, 2, 5, 4, 10, 13, 14, 15, 16, 17, then the rest.
 
 ---
 
@@ -613,3 +615,106 @@ transfers and are never deleted.
 
 **In the code.** `TransferController`, `TransferService.replay`,
 `V3__create_transfers_table.sql`.
+
+---
+
+## 16. The payment saga: undoing a step instead of rolling back
+
+**The problem.** Paying someone at another bank changes two databases: ours and the bank's. We
+can't put both in one transaction.
+
+**The decision.** A saga: several small transactions, and a way to undo the first one.
+
+| Step | What happens | Payment status |
+|---|---|---|
+| 1 | One transaction takes the money and saves the payment | `PENDING` |
+| 2 | The bank is called, with no transaction open | `PENDING` |
+| 3a | The bank accepts | `COMPLETED` |
+| 3b | The bank refuses: one transaction gives the money back | `REFUNDED` |
+
+Step 3b is the *compensation*. It isn't a rollback: step 1 is already committed and visible, so
+we add a second movement that cancels it.
+
+**Why a table and a job, not a direct call?** If the service crashes after taking the money, the
+row is still `PENDING`, and the job picks it up after the restart. The `payments` table is the
+to-do list. It plays the same role as the outbox in topic 1.
+
+**Why no transaction during the bank call?** A transaction keeps a database connection. With 10
+connections and a bank that takes 3 seconds, 10 payments would block every other request.
+
+**What if two instances run?** `FOR UPDATE SKIP LOCKED` gives each one a different payment. The
+date of the next attempt is saved *before* the call, so the others leave that payment alone.
+
+**What it costs.** The user gets "pending" instead of a final answer. For a moment the money is
+gone and nobody has received it yet: a saga has no isolation.
+
+**Explain it in 30 seconds.**
+> The bank can't join my database transaction, so I used an orchestrated saga. First I debit the
+> account and save the payment as pending, in one transaction. A job calls the bank outside any
+> transaction. If the bank refuses, I compensate by crediting the account. The state is in a
+> table, so a crash at any point only delays the payment.
+
+**Questions that usually follow.**
+- *Orchestration or choreography?* Orchestration: one component knows all the steps. With
+  choreography, each service reacts to events. It couples services less, but nobody has the
+  full picture.
+- *How do you avoid refunding twice?* The update says `WHERE status = 'PENDING'`. The second one
+  changes 0 rows, so it gives nothing back.
+- *Why not a `payment-service`?* The debit and the payment would be in two databases, so even
+  the first step would become distributed.
+- *What if the refund fails?* The status and the refund are in the same transaction, so the
+  payment stays `PENDING` and is tried again.
+
+**Study.**
+1. [Saga](https://microservices.io/patterns/data/saga.html), microservices.io.
+2. Video: [Saga Pattern Explained: Orchestration vs Choreography](https://www.youtube.com/watch?v=TJMkz4sZRdQ).
+3. [Compensating Transaction](https://learn.microsoft.com/en-us/azure/architecture/patterns/compensating-transaction), Microsoft.
+4. [SELECT, "The Locking Clause"](https://www.postgresql.org/docs/current/sql-select.html), PostgreSQL. Look for `SKIP LOCKED`.
+
+**In the code.** `PaymentProcessor` (15 lines, start there), then `PaymentService`: `create`,
+`claimNext`, `settle`.
+
+---
+
+## 17. Timeouts: "I don't know" is not "it failed"
+
+**The problem.** We send a payment and get no answer in 3 seconds. Did the bank pay? There are
+two possibilities, and from our side they look the same:
+
+- the request never arrived, so nothing was paid;
+- the bank paid, and the answer was lost.
+
+If we refund in the second case, the recipient has the money and so does the user.
+
+**The decision.** Only an answer that says `ACCEPTED` or `REFUSED` counts. For a timeout, a 500, a
+503 or an answer we can't read, we send the *same* payment again with the *same* key. A bank
+that already paid returns its first answer.
+
+**Why wait longer after each attempt?** The delay goes from 10 seconds to 10 minutes, doubling
+each time (exponential backoff). A bank in trouble doesn't recover faster under more requests.
+
+**Why does the call need a timeout at all?** Without one, a bank that never answers blocks the job
+forever, and no payment goes out any more.
+
+**What it costs.** It only works if the other side accepts an idempotency key. If it doesn't, you
+need a way to ask "did you do payment X?" before you send it again.
+
+**Explain it in 30 seconds.**
+> A timeout doesn't tell me whether the payment happened. So I never compensate on a timeout,
+> only on an explicit refusal. I retry with the same idempotency key and exponential backoff,
+> until the bank gives a decision.
+
+**Questions that usually follow.**
+- *What if the bank never answers?* The payment stays pending. After some time a person has to
+  look at it. The alert is not built yet.
+- *What is jitter?* A random part added to the delay, so that many clients don't all retry at the
+  same moment. There is only one client here, so it isn't needed yet.
+- *Would a circuit breaker help?* Yes, during a long outage: it stops calls that will fail anyway.
+  It doesn't replace the retries. It is planned for the resilience step.
+
+**Study.**
+1. [Timeouts, retries, and backoff with jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/), AWS. The best text on this topic.
+2. Read [topic 15](#15-idempotency-keys-a-retry-must-not-move-money-twice) again: here we are the client who sends the key.
+
+**In the code.** `BankClient.pay`, then `PaymentTest.neverRefundsWithoutADecisionFromTheBank`.
+To see it live, pay an IBAN that ends with `0003` (see the README).

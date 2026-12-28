@@ -88,7 +88,8 @@ configured — augments answers with **retrieval** over the user's indexed histo
 ```
 
 `account-service` and `budget-service` also consume `transaction.created` from Kafka, to
-update balances and budgets.
+update balances and budgets. `account-service` calls an external bank for payments; in
+Compose, `bank-simulator` plays that bank.
 
 ---
 
@@ -129,9 +130,10 @@ that keeps failing is retried with backoff, then moved to a dead-letter topic.
 `Authorization` header, and injects `X-User-Id` / `X-User-Email` / `X-User-Role`.
 Downstream services never parse tokens, so auth logic lives in exactly one place.
 
-**Sagas were deliberately avoided.** Every flow here degrades gracefully: a failed
-embedding or email does not roll back a recorded transaction. Ordering is enforced by
-the outbox and consumer idempotency rather than two-phase commit.
+**One saga, where a transaction cannot reach.** A transfer between two accounts of the same
+user is one local transaction. A payment to another bank cannot be, so it is a saga: take
+the money, ask the bank, and give the money back if the bank refuses. A failed embedding or
+email needs no saga, because it does not undo a recorded transaction.
 
 ---
 
@@ -141,13 +143,14 @@ the outbox and consumer idempotency rather than two-phase commit.
 |---|---|---|
 | `api-gateway` | Edge routing, JWT validation, rate limiting, correlation IDs | Redis |
 | `auth-service` | Registration, login, JWT issuance, refresh-token rotation | `auth-db` + Redis |
-| `account-service` | Accounts, balances updated from transaction events, transfers | `account-db` |
+| `account-service` | Accounts, balances updated from transaction events, transfers, payments to another bank | `account-db` |
 | `transaction-service` | Transaction ledger, outbox relay, spending aggregation | `transaction-db` |
 | `budget-service` | Budgets updated from transaction events, threshold alerts, outbox relay | `budget-db` |
 | `ai-service` | LLM chat, tool calling, embeddings, Kafka indexing | `ai-db` (pgvector) |
 | `notification-service` | Kafka consumers, transactional email | `notification-db` |
 | `eureka-server` | Service discovery | — |
 | `config-server` | Optional centralized configuration | — |
+| `bank-simulator` | Plays an external bank, for demos | memory |
 
 ---
 
@@ -160,7 +163,7 @@ the outbox and consumer idempotency rather than two-phase commit.
 | AI | Spring AI 2.0, Groq (chat), HuggingFace Inference (embeddings) |
 | Data | PostgreSQL 15/16, pgvector, Redis 7, Flyway |
 | Messaging | Apache Kafka, transactional outbox, idempotent consumers |
-| Resilience | Resilience4j circuit breaker and timeouts (budget → transaction), Kafka retries and dead-letter topics |
+| Resilience | Resilience4j circuit breaker and timeouts (budget → transaction), timeouts and saved retries (account → bank), Kafka retries and dead-letter topics |
 | Observability | Micrometer, Prometheus, Grafana, Zipkin, Loki / Promtail |
 | Packaging | Multi-stage Docker builds, Docker Compose |
 | CI | GitHub Actions |
@@ -217,7 +220,27 @@ curl -X POST http://localhost:8080/api/accounts/<from-account-id>/transfers \
   -H "Idempotency-Key: <a-new-uuid>" \
   -H 'Content-Type: application/json' \
   -d '{"toAccountId":"<to-account-id>","amount":25}'
+
+# pay someone at another bank: the answer is 202 with the status PENDING
+curl -X POST http://localhost:8080/api/accounts/<account-id>/payments \
+  -H "Authorization: Bearer <token>" \
+  -H "Idempotency-Key: <a-new-uuid>" \
+  -H 'Content-Type: application/json' \
+  -d '{"recipientIban":"FR7630006000011234567890189","amount":30}'
+
+# then follow it until it is COMPLETED or REFUNDED
+curl http://localhost:8080/api/accounts/<account-id>/payments/<payment-id> \
+  -H "Authorization: Bearer <token>"
 ```
+
+The end of the IBAN chooses what the simulated bank does:
+
+| IBAN ends with | What happens | Result |
+|---|---|---|
+| `0002` | the bank refuses | `REFUNDED` |
+| `0003` | the bank pays, but answers too late | `COMPLETED` after a retry, paid once |
+| `0004` | the bank is down for the first request | `COMPLETED` after a retry |
+| anything else | the bank accepts | `COMPLETED` |
 
 ### Endpoints
 
@@ -305,13 +328,14 @@ The reasoning behind the main choices is in [docs/decisions.md](docs/decisions.m
 finsight/
 ├── api-gateway/            # Spring Cloud Gateway (WebFlux), JWT filter chain
 ├── auth-service/           # JWT issuance, refresh-token rotation in Redis
-├── account-service/        # accounts, ownership, balances
+├── account-service/        # accounts, balances, transfers, payment saga
 ├── transaction-service/    # ledger + transactional outbox
 ├── budget-service/         # budgets + outbox + threshold alerts
 ├── ai-service/             # LLM chat, tool calling, embeddings, Kafka consumer
 ├── notification-service/   # Kafka consumers + Thymeleaf email
 ├── eureka-server/          # service discovery
 ├── config-server/          # optional centralized config
+├── bank-simulator/         # plays an external bank, for demos
 ├── infrastructure/
 │   ├── prometheus/         # scrape configuration
 │   ├── grafana/            # dashboards-as-code provisioning
@@ -361,7 +385,7 @@ Integration tests start one service with a real PostgreSQL, Kafka or Redis in
 |---|---|
 | `api-gateway` | forged identity headers, invalid tokens, login rate limit |
 | `auth-service` | single-use refresh tokens and unique emails under simultaneous requests |
-| `account-service` | account ownership, balances with duplicate and simultaneous events, transfers |
+| `account-service` | account ownership, balances with duplicate and simultaneous events, transfers, payments when the bank refuses, is late or is down |
 | `transaction-service` | spending totals, transaction and event saved together, event sent to Kafka |
 | `budget-service` | updates from events, duplicates, retries, dead letters, circuit breaker, row lock |
 | `notification-service` | one email per event, failed emails recorded and retried, dead letters |
@@ -389,6 +413,11 @@ demonstrates.
   not counted, and nothing compares a balance with the sum of its transactions.
 - **`TRANSFER` transactions do not move money.** They name one account and no destination.
   Use the transfer endpoint, which moves money between two accounts of the same user.
+- **Transfers and payments are not in the transaction history.** They change the balance,
+  but `transaction-service` and the budgets do not know about them.
+- **A payment can stay `PENDING` for as long as the bank gives no decision.** It is retried
+  every 10 minutes at most, but nobody is alerted. The bank call has timeouts and retries,
+  and no circuit breaker.
 - **No test runs all services together.** Each service is tested alone, so nothing
   automated checks that an event published by one service still suits its consumers. The
   AI chat with a real model is not tested either.
@@ -396,6 +425,9 @@ demonstrates.
   starter, and no service reads the correlation ID set by the gateway.
 - **Logs do not reach Loki.** Promtail reads files that the services do not write in
   Compose, and Grafana has no Loki datasource.
+- **After a container restarts, the gateway can call its old address for 10 minutes.** Docker's
+  DNS says that an address is valid for 600 seconds, and the gateway keeps it that long.
+  If another container received the old address, it gets the requests.
 - **Dead-letter topics are not monitored or replayed automatically.**
 - **`config-server` points at an external Git repository** and is disabled in the
   Compose stack.
