@@ -350,6 +350,18 @@ services:
       SPRING_DATASOURCE_USERNAME: account_user
       SPRING_DATASOURCE_PASSWORD: account_pass
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      BANK_URL: http://bank-simulator:8080
+    networks:
+      - finsight-network
+
+  # Plays an external bank: not in Eureka, and account-service must start without it
+  bank-simulator:
+    build:
+      context: .
+      dockerfile: bank-simulator/Dockerfile
+    container_name: bank-simulator
+    environment:
+      SERVER_PORT: 8080
     networks:
       - finsight-network
 

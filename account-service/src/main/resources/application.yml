@@ -19,6 +19,16 @@ spring:
       # (latest) skips everything published before the first connection.
       auto-offset-reset: earliest
 
+bank:
+  url: http://localhost:8095
+  connect-timeout: 1s
+  read-timeout: 3s
+  poll-delay: 1s
+  # Doubles after each attempt. Must stay longer than the two timeouts together, or a
+  # second instance could send a payment while the first one is still waiting.
+  retry-delay: 10s
+  max-retry-delay: 10m
+
 jwt:
   secret: ${JWT_SECRET:your-very-long-secret-key-minimum-256-bits-change-this-in-production}
 
