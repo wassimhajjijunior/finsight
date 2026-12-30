@@ -33,6 +33,7 @@ Step 2, events and sagas:
 - [ ] 15. Idempotency keys: a retry must not move money twice
 - [ ] 16. The payment saga: undoing a step instead of rolling back
 - [ ] 17. Timeouts: "I don't know" is not "it failed"
+- [ ] 18. A crash test, and a bug in another service
 
 Study order: 1, 2, 5, 4, 10, 13, 14, 15, 16, 17, then the rest.
 
@@ -718,3 +719,46 @@ need a way to ask "did you do payment X?" before you send it again.
 
 **In the code.** `BankClient.pay`, then `PaymentTest.neverRefundsWithoutADecisionFromTheBank`.
 To see it live, pay an IBAN that ends with `0003` (see the README).
+
+---
+
+## 18. A crash test, and a bug in another service
+
+**The problem.** I killed `account-service` to test the payment saga. The saga was fine, but every
+request through the gateway failed for 10 minutes.
+
+**How the cause was found.** Compare what each part believes:
+
+| Who | Address of `account-service` |
+|---|---|
+| Docker (the truth) | `172.22.0.13` |
+| Eureka | `172.22.0.13` |
+| The gateway's error log | `172.22.0.10`, which now belongs to `bank-simulator` |
+
+So Eureka was right and the gateway was wrong. The gateway receives a *name* from Eureka and asks
+Docker's DNS for the address. The DNS answer said "valid for 600 seconds", which is exactly how
+long the failure lasted.
+
+**The decision.** The gateway keeps an address for 5 seconds at most.
+
+**Why is this dangerous, and not only slow?** Addresses are reused. The requests, with the user's
+identity headers, went to another service.
+
+**Explain it in 30 seconds.**
+> I killed a service on purpose to test my saga. The saga recovered, but the gateway kept calling
+> the old IP. Eureka had the right data, so I looked at the DNS answer: its TTL was 600 seconds,
+> the exact length of the outage. I limited the DNS cache to 5 seconds and repeated the same
+> crash: it now recovers immediately.
+
+**Questions that usually follow.**
+- *What is a TTL?* The time during which a DNS answer can be reused without asking again.
+- *Do the other services have this problem?* Less. Java's own DNS cache keeps an address for 30
+  seconds, and the gateway doesn't use it: Netty has its own.
+- *And in Kubernetes?* A Service has a stable address that doesn't change when a pod restarts, so
+  the problem mostly disappears.
+
+**Study.**
+1. [Reactor Netty reference, "Host Name Resolution"](https://projectreactor.io/docs/netty/release/reference/http-client.html).
+2. [Service discovery](https://microservices.io/patterns/client-side-discovery.html), microservices.io.
+
+**In the code.** `HttpClientConfig` in `api-gateway`. It is 3 lines: finding them was the work.

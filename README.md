@@ -383,7 +383,7 @@ Integration tests start one service with a real PostgreSQL, Kafka or Redis in
 
 | Service | What is tested |
 |---|---|
-| `api-gateway` | forged identity headers, invalid tokens, login rate limit |
+| `api-gateway` | forged identity headers, invalid tokens, login rate limit, short DNS cache |
 | `auth-service` | single-use refresh tokens and unique emails under simultaneous requests |
 | `account-service` | account ownership, balances with duplicate and simultaneous events, transfers, payments when the bank refuses, is late or is down |
 | `transaction-service` | spending totals, transaction and event saved together, event sent to Kafka |
@@ -425,9 +425,6 @@ demonstrates.
   starter, and no service reads the correlation ID set by the gateway.
 - **Logs do not reach Loki.** Promtail reads files that the services do not write in
   Compose, and Grafana has no Loki datasource.
-- **After a container restarts, the gateway can call its old address for 10 minutes.** Docker's
-  DNS says that an address is valid for 600 seconds, and the gateway keeps it that long.
-  If another container received the old address, it gets the requests.
 - **Dead-letter topics are not monitored or replayed automatically.**
 - **`config-server` points at an external Git repository** and is disabled in the
   Compose stack.

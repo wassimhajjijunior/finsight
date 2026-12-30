@@ -191,3 +191,20 @@ payment stays `PENDING` and the same request is sent again, less and less often.
 **Price.** The client must ask for the result. Payments are sent one after the other, so a bank
 that times out slows down the others. A payment without a decision stays `PENDING`, and
 someone must notice it.
+
+## 16. The gateway remembers an address for 5 seconds only
+
+**Problem.** After a restart, `account-service` had a new address, and the gateway called the old
+one for 10 minutes. In the test, `bank-simulator` had received the old address, so it got the
+requests of our users.
+
+**Cause.** Eureka gives the gateway a host name, and Docker's DNS says that the address of this
+name is valid for 600 seconds. The gateway believed it.
+
+**Decision.** Limit the DNS cache of the gateway's HTTP client to 5 seconds.
+
+**Rejected.** Registering IP addresses in Eureka instead of names. It is common with Docker, but
+it changes every service, and the gateway can still use an old copy of the registry for about a
+minute.
+
+**Price.** A few more DNS requests, to a server on the same machine.
