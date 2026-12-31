@@ -8,10 +8,13 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.time.Duration;
 import java.util.Arrays;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Stands in for the Hugging Face API: no key, no cost, no network.
@@ -23,6 +26,8 @@ public class HuggingFaceStub implements AutoCloseable {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final Set<String> failOnce = ConcurrentHashMap.newKeySet();
+    private final Map<String, AtomicInteger> outages = new ConcurrentHashMap<>();
+    private final Map<String, Duration> delays = new ConcurrentHashMap<>();
     private final HttpServer server;
 
     public HuggingFaceStub() throws IOException {
@@ -41,9 +46,30 @@ public class HuggingFaceStub implements AutoCloseable {
         failOnce.add(text);
     }
 
+    /** Answer 503 to every request that contains this text. The result counts them. */
+    public AtomicInteger failAlwaysFor(String text) {
+        return outages.computeIfAbsent(text, key -> new AtomicInteger());
+    }
+
+    /** Answer late to every request that contains this text. */
+    public void delay(String text, Duration delay) {
+        delays.put(text, delay);
+    }
+
     private void handle(HttpExchange exchange) throws IOException {
         JsonNode inputs = objectMapper.readTree(exchange.getRequestBody()).path("inputs");
         boolean fail = failOnce.removeIf(text -> inputs.toString().contains(text));
+        for (var outage : outages.entrySet()) {
+            if (inputs.toString().contains(outage.getKey())) {
+                outage.getValue().incrementAndGet();
+                fail = true;
+            }
+        }
+        for (var delay : delays.entrySet()) {
+            if (inputs.toString().contains(delay.getKey())) {
+                sleep(delay.getValue());
+            }
+        }
 
         if (fail) {
             exchange.sendResponseHeaders(503, -1);
@@ -58,6 +84,14 @@ public class HuggingFaceStub implements AutoCloseable {
             exchange.getResponseBody().write(body);
         }
         exchange.close();
+    }
+
+    private static void sleep(Duration duration) {
+        try {
+            Thread.sleep(duration);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     @Override
