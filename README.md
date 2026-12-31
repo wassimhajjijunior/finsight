@@ -443,10 +443,14 @@ demonstrates.
 |---|---|---|
 | 0 | Microservices, database per service, outbox, idempotent consumers, gateway | ✅ done |
 | 1 | Containerization, Compose stack, CI | ✅ done |
-| 2 | Observability: metrics, dashboards, tracing, log correlation | 🟡 partial |
-| 3 | Kubernetes manifests and GitOps delivery | ⬜ next |
-| 4 | Security hardening: RBAC enforcement, CORS, secret management | ⬜ planned |
-| 5 | RAG evaluation harness and quality gates | ⬜ planned |
+| 2 | Integration tests with real databases and Kafka | ✅ done |
+| 3 | Balances, transfers, and a payment saga | ✅ done |
+| 4 | Kafka reliability and resilience between services | ✅ done |
+| 5 | Security hardening: RBAC enforcement, CORS, secret management | ⬜ next |
+| 6 | Web frontend with Angular, through the gateway only | ⬜ planned |
+| 7 | Observability: metrics, dashboards, tracing, log correlation | 🟡 partial |
+| 8 | Kubernetes manifests, GitOps delivery, load tests with k6 | ⬜ planned |
+| 9 | RAG evaluation harness and quality gates | ⬜ planned |
 
 ---
 
