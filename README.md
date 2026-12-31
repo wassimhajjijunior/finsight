@@ -165,7 +165,7 @@ email needs no saga, because it does not undo a recorded transaction.
 | AI | Spring AI 2.0, Groq (chat), HuggingFace Inference (embeddings) |
 | Data | PostgreSQL 15/16, pgvector, Redis 7, Flyway |
 | Messaging | Apache Kafka, transactional outbox, idempotent consumers |
-| Resilience | Resilience4j circuit breaker and timeouts (budget → transaction), timeouts and saved retries (account → bank), Kafka retries and dead-letter topics |
+| Resilience | Resilience4j circuit breakers and timeouts between services, to the bank and to Hugging Face; saved retries for payments; Kafka retries and dead-letter topics |
 | Observability | Micrometer, Prometheus, Grafana, Zipkin, Loki / Promtail |
 | Packaging | Multi-stage Docker builds, Docker Compose |
 | CI | GitHub Actions |
@@ -390,10 +390,10 @@ Integration tests start one service with a real PostgreSQL, Kafka or Redis in
 | `api-gateway` | forged identity headers, invalid tokens, login rate limit, short DNS cache |
 | `auth-service` | single-use refresh tokens and unique emails under simultaneous requests |
 | `account-service` | account ownership, balances with duplicate and simultaneous events, transfers, payments when the bank refuses, is late or is down |
-| `transaction-service` | spending totals, transaction and event saved together, event sent to Kafka once with several instances |
+| `transaction-service` | spending totals, transaction and event saved together, event sent to Kafka once with several instances, `account-service` slow or down |
 | `budget-service` | updates from events, duplicates, retries, dead letters, circuit breaker, row lock |
 | `notification-service` | one email per event, failed emails recorded and retried, dead letters |
-| `ai-service` | indexing once per event, retry, search limited to the user's own data |
+| `ai-service` | indexing once per event, retry, search limited to the user's own data, chat history, models slow or down |
 
 ---
 
@@ -420,8 +420,9 @@ demonstrates.
 - **Transfers and payments are not in the transaction history.** They change the balance,
   but `transaction-service` and the budgets do not know about them.
 - **A payment can stay `PENDING` for as long as the bank gives no decision.** It is retried
-  every 10 minutes at most, but nobody is alerted. The bank call has timeouts and retries,
-  and no circuit breaker.
+  every 10 minutes at most, but nobody is alerted.
+- **The Groq call has a timeout and one retry, but no circuit breaker.** During an outage,
+  each chat request can wait about a minute before its error.
 - **No test runs all services together.** Each service is tested alone. The events between
   them are checked against `contracts/`, but the HTTP calls between services are not. The AI
   chat with a real model is not tested either.

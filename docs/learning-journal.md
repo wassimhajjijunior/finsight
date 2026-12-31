@@ -41,7 +41,12 @@ Step 3, Kafka reliability:
 - [ ] 20. Dead letters: notice, fix, replay
 - [ ] 21. Contracts between services
 
-Study order: 1, 2, 5, 4, 10, 13, 14, 15, 16, 17, 19, 20, 21, then the rest.
+Step 4, resilience:
+
+- [ ] 22. A slow service must not take your database connections
+- [ ] 23. What must not open a circuit
+
+Study order: 1, 2, 5, 4, 22, 23, 10, 13, 14, 15, 16, 17, 19, 20, 21, then the rest.
 
 ---
 
@@ -716,7 +721,7 @@ need a way to ask "did you do payment X?" before you send it again.
 - *What is jitter?* A random part added to the delay, so that many clients don't all retry at the
   same moment. There is only one client here, so it isn't needed yet.
 - *Would a circuit breaker help?* Yes, during a long outage: it stops calls that will fail anyway.
-  It doesn't replace the retries. It is planned for the resilience step.
+  It doesn't replace the retries. See topic 23.
 
 **Study.**
 1. [Timeouts, retries, and backoff with jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/), AWS. The best text on this topic.
@@ -897,3 +902,115 @@ updated together. That is a "distributed monolith": the costs of microservices w
 
 **In the code.** `contracts/transaction.created.json`, then `Contracts` in `budget-service`, which is on
 both sides.
+
+---
+
+## 22. A slow service must not take your database connections
+
+**The problem.** To save a transaction, `transaction-service` first asks `account-service` whether the
+account is active. The whole method was `@Transactional`:
+
+1. Spring takes a database connection from the pool, which has 10.
+2. The code calls `account-service` and waits.
+3. Only then does it use the connection.
+
+If `account-service` becomes slow, 10 waiting requests hold all 10 connections. Request 11 only wants to
+*read* transactions, and it fails too. One slow service has stopped another: a **cascading failure**.
+
+**The decision.** Call first, with no transaction. Then open a short one for the two writes, with
+`TransactionTemplate`. The chat had the same problem, with a model that can take 30 seconds.
+
+**Measured.** Real containers, `account-service` frozen, 15 users saving at the same time:
+
+| | Before | After |
+|---|---|---|
+| Another user *reads* transactions | error 500 after 27.7 s | OK in 0.05 s |
+| The 15 saves | error after 55 s or more | error in less than 3 s |
+| The next save | error after 55 s | error in 0.01 s, circuit open |
+
+**Why `TransactionTemplate` and not `@Transactional` on a second method?** Spring adds the transaction
+from outside the object. When a method calls another method of the same class, the annotation is
+ignored, without any error. This is a favourite interview question.
+
+**What it costs.** The account can be closed between the check and the save. That was already possible
+before: my transaction never locked anything in the other service's database.
+
+**A bug found on the way.** The chat saved the question and the answer in one transaction. In
+PostgreSQL, `NOW()` is the time when the *transaction* started, so both had the same time, and the
+history could come back in the wrong order.
+
+**Explain it in 30 seconds.**
+> I had an HTTP call inside a database transaction. When the other service was slow, each request kept
+> a connection while it waited, so the pool ran out and even simple reads failed. I moved the call
+> before the transaction and added timeouts. My test checks that no connection is in use during the
+> wait.
+
+**Questions that usually follow.**
+- *Why not a bigger pool?* It only delays the problem, and each connection costs memory in PostgreSQL.
+- *How would you see it in production?* `hikaricp_connections_active` at the maximum and
+  `hikaricp_connections_pending` above 0, while the database itself is calm.
+- *When may you keep the call inside?* When you need a lock during the call, as in `budget-service`.
+  Then the timeout must be short.
+
+**Study.**
+1. [About pool sizing](https://github.com/brettwooldridge/HikariCP/wiki/About-Pool-Sizing), HikariCP. Why a small
+   pool is often faster.
+2. [Using @Transactional](https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/annotations.html),
+   Spring. Look for "self-invocation".
+
+**In the code.** `createTransaction` in `TransactionService`, then `AccountServiceOutageTest`.
+
+---
+
+## 23. What must not open a circuit
+
+Read [topic 5](#5-circuit-breaker-and-when-not-to-use-a-fallback) first.
+
+**The problem.** A circuit breaker counts exceptions, and with Feign a 404 is an exception. A user who
+sends 5 unknown account IDs would open the circuit, and nobody could save a transaction for 30 seconds.
+The protection would become the attack.
+
+**The decision.** Only signs that the *service* is in trouble count: a timeout, no connection, a 5xx.
+A 4xx says "your request is wrong", so the service works.
+
+**The same tool, three different reactions.** This is the part to remember:
+
+| Call | When the circuit is open | Why |
+|---|---|---|
+| `transaction-service` → `account-service` | error 503 | without the check, nothing may be saved |
+| `account-service` → bank | payments wait in the table | nobody is waiting for the answer |
+| chat → Hugging Face | the chat answers without the search | the search only improves the answer |
+
+**A detail in the payments.** Each attempt doubles the delay before the next one. If payments were
+claimed while the circuit is open, they would use their attempts for nothing, and wait up to 10 minutes
+after the bank is back. So the job looks at the circuit *before* it takes a payment.
+
+**A surprise in the tests.** 6 requests arrived as 12. Apache HttpClient, used by the test, silently
+sends a request again after a 503, even a POST. It is one more reason for idempotency keys: the client
+may retry without telling you.
+
+**A second surprise.** The test for Hugging Face counted too many calls. Spring AI didn't know the size of
+the vectors, so it called the model with a dummy text before every search, only to measure the answer.
+One line, `dimensions: 768`, removed half of the calls. Count the calls in your tests, not only the results.
+
+**Explain it in 30 seconds.**
+> A circuit breaker needs two choices: what counts as a failure, and what to do when it is open. I
+> ignore 4xx, or a single user could block everyone. And I react differently for each call: an error
+> for a mandatory check, a queue for payments, and a simpler answer for an optional feature.
+
+**Questions that usually follow.**
+- *Why no automatic retry between services?* Retries multiply. If 3 services in a row try 3 times, the
+  last one receives 27 calls when it is already in trouble. I retry only in the background, with a
+  growing delay.
+- *Two instances: do they share the circuit?* No. Each one learns alone. It is simpler, and one instance
+  with a network problem doesn't stop the others.
+- *What is a bulkhead?* A limit on the number of calls at the same time to one service. I don't have
+  one: the timeouts and the circuit already limit the wait.
+
+**Study.**
+1. [CircuitBreaker](https://resilience4j.readme.io/docs/circuitbreaker), Resilience4j. Read the table of settings.
+2. [Addressing cascading failures](https://sre.google/sre-book/addressing-cascading-failures/), Google SRE book.
+   Long, but the part on retries is worth it.
+
+**In the code.** The `resilience4j` section of the three `application.yml` files, `BankClient.isAvailable`, and
+`PaymentProcessor`.

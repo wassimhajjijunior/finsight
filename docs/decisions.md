@@ -257,3 +257,41 @@ the example. The receivers' tests use the example as input. Whoever changes a fi
 - Shared Java classes. All services would have to be updated and deployed together.
 
 **Price.** The example shows one case only. The HTTP calls between services have no contract yet.
+
+## 20. No remote call inside a database transaction
+
+**Problem.** `transaction-service` called `account-service` inside its database transaction, and
+the chat called the model inside one. Each waiting request kept a database connection. The pool has
+10, so 10 slow calls would stop the whole service, even for requests that call nobody.
+
+**Decision.** Call first, then open a short transaction for the writes. Every call has a timeout.
+
+**Rejected.**
+- A bigger pool. It only moves the limit, and the database has its own maximum.
+- `spring.datasource.connection-fetch: lazy`. It takes the connection at the first query, so it
+  works only while nobody adds a query before the call. The code should show the intention.
+
+**Price.** The account can be closed between the check and the save. This was already true: a
+transaction in one database does not lock a row in another.
+
+`budget-service` still calls `transaction-service` inside a transaction, because it must keep its
+row lock (decision 1). The wait is limited to 3 seconds, and the circuit opens after 5 failures.
+
+## 21. What opens a circuit, and what happens to work that waits
+
+**Problem.** A circuit breaker counts every exception as a failure by default. A 404 is an exception
+in Feign, so one user sending 5 unknown account IDs would block the transactions of everyone.
+
+**Decision.**
+- A 4xx is ignored: it proves that the other service works.
+- There is no fallback in `transaction-service`: without an answer, nothing is saved.
+- For the bank, payments are not even claimed while the circuit is open. They keep their place, and
+  are sent as soon as the bank is back.
+- For the chat, the search in past transactions is optional. The circuit skips it, and the model
+  still answers.
+
+**Rejected.** Automatic retries between services. The user is waiting, and 3 services in a row that each
+try 3 times send 27 calls to the one that is already in trouble.
+
+**Price.** Each instance has its own circuit, so each one must see 5 failures. A 429 ("too many
+requests") is also ignored, although it asks for a pause.
