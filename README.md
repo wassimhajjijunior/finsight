@@ -124,7 +124,9 @@ transaction.
 **Idempotent consumers.** Kafka gives at-least-once delivery, so duplicates are
 normal, not exceptional. Consumers keep a `processed_events` table and skip event IDs
 they have already handled. Correctness lives in the consumer, not the broker. An event
-that keeps failing is retried with backoff, then moved to a dead-letter topic.
+that keeps failing is retried with backoff, then moved to a dead-letter topic. Prometheus
+raises an alert, and `scripts/replay-dead-letters.sh` sends the events back once the cause
+is fixed.
 
 **API gateway as trust boundary.** The gateway validates the JWT once, strips the
 `Authorization` header, and injects `X-User-Id` / `X-User-Email` / `X-User-Role`.
@@ -299,8 +301,8 @@ contracts. Cost: no ad-hoc cross-domain reporting.
 
 **Transactional outbox instead of dual writes** — guarantees "business change
 committed ⇒ event will eventually publish". Cost: polling latency, plus the outbox
-table needs pruning. Debezium CDC would remove the polling; the trade-off is
-documented rather than hidden.
+table must be cleaned (sent events are deleted after 7 days). Debezium CDC would remove
+the polling; the trade-off is documented rather than hidden.
 
 **At-least-once delivery plus consumer deduplication** — simpler and more robust than
 attempting exactly-once semantics across a broker and a database.
@@ -336,8 +338,10 @@ finsight/
 ├── eureka-server/          # service discovery
 ├── config-server/          # optional centralized config
 ├── bank-simulator/         # plays an external bank, for demos
+├── contracts/              # one example of each event, checked by its sender and receivers
+├── scripts/                # replay of dead letters
 ├── infrastructure/
-│   ├── prometheus/         # scrape configuration
+│   ├── prometheus/         # scrape configuration and alerts
 │   ├── grafana/            # dashboards-as-code provisioning
 │   └── promtail/           # log shipping
 ├── docs/decisions.md       # design decisions and their trade-offs
@@ -386,7 +390,7 @@ Integration tests start one service with a real PostgreSQL, Kafka or Redis in
 | `api-gateway` | forged identity headers, invalid tokens, login rate limit, short DNS cache |
 | `auth-service` | single-use refresh tokens and unique emails under simultaneous requests |
 | `account-service` | account ownership, balances with duplicate and simultaneous events, transfers, payments when the bank refuses, is late or is down |
-| `transaction-service` | spending totals, transaction and event saved together, event sent to Kafka |
+| `transaction-service` | spending totals, transaction and event saved together, event sent to Kafka once with several instances |
 | `budget-service` | updates from events, duplicates, retries, dead letters, circuit breaker, row lock |
 | `notification-service` | one email per event, failed emails recorded and retried, dead letters |
 | `ai-service` | indexing once per event, retry, search limited to the user's own data |
@@ -418,14 +422,15 @@ demonstrates.
 - **A payment can stay `PENDING` for as long as the bank gives no decision.** It is retried
   every 10 minutes at most, but nobody is alerted. The bank call has timeouts and retries,
   and no circuit breaker.
-- **No test runs all services together.** Each service is tested alone, so nothing
-  automated checks that an event published by one service still suits its consumers. The
-  AI chat with a real model is not tested either.
+- **No test runs all services together.** Each service is tested alone. The events between
+  them are checked against `contracts/`, but the HTTP calls between services are not. The AI
+  chat with a real model is not tested either.
 - **Tracing covers `ai-service` only.** The other services lack the Spring Boot 4 Zipkin
   starter, and no service reads the correlation ID set by the gateway.
 - **Logs do not reach Loki.** Promtail reads files that the services do not write in
   Compose, and Grafana has no Loki datasource.
-- **Dead-letter topics are not monitored or replayed automatically.**
+- **Alerts are only visible in Prometheus** (http://localhost:9090/alerts). There is no
+  Alertmanager, so nobody receives a message. Dead letters are replayed by hand.
 - **`config-server` points at an external Git repository** and is disabled in the
   Compose stack.
 
