@@ -1,0 +1,11 @@
+groups:
+  - name: kafka
+    rules:
+      - alert: EventsInDeadLetterTopic
+        # One day, so that an alert raised at night is still visible in the morning
+        expr: increase(kafka_dead_letters_total[1d]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} could not handle an event"
+          description: "Find the cause in the logs, fix it, then run scripts/replay-dead-letters.sh"
