@@ -55,6 +55,9 @@ spring:
         # The table created by Flyway. Spring AI's default is vector_store, which does not exist.
         table-name: transaction_embeddings
         distance-type: COSINE_DISTANCE
+        # The size of the embedding column. Without it, Spring AI calls the model with a test
+        # text before every search and every save, only to measure the answer.
+        dimensions: 768
 
 management:
   tracing:
