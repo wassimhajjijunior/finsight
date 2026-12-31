@@ -4,6 +4,7 @@ import feign.FeignException;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.cloud.client.circuitbreaker.NoFallbackAvailableException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -117,6 +118,21 @@ public class GlobalExceptionHandler {
 
         log.warn("Request failed ({}): {}", status.value(), message);
         return build(status, message, codeFor(status), null);
+    }
+
+    /** The circuit breaker wraps every failure of a call to account-service. */
+    @ExceptionHandler(NoFallbackAvailableException.class)
+    public ResponseEntity<ApiErrorResponse> handleCircuitBreaker(
+            NoFallbackAvailableException ex) {
+
+        if (ex.getCause() instanceof FeignException feignException) {
+            return handleFeign(feignException);
+        }
+
+        // Circuit open, or no connection to account-service
+        log.error("account-service call failed", ex);
+        return build(HttpStatus.SERVICE_UNAVAILABLE,
+                "Upstream service unavailable", "SERVICE_UNAVAILABLE", null);
     }
 
     /**

@@ -16,6 +16,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
@@ -31,14 +32,16 @@ public class TransactionService {
     private final ObjectMapper objectMapper;
     private final TransactionRepository transactionRepository;
     private final AccountClient accountClient;
+    private final TransactionTemplate transactionTemplate;
 
-    @Transactional
+    /**
+     * Not transactional on purpose: account-service is called first, and a transaction would
+     * keep a database connection busy while waiting. Ten slow calls would take the whole pool.
+     */
     public TransactionResponse createTransaction(
             UUID userId, CreateTransactionRequest request) {
 
-        // Verify the account exists and belongs to this user
-        // Feign call to account-service — if account not found,
-        // Feign throws FeignException which we let propagate as 404
+        // An unknown account, or one of another user, is a 404 that reaches the caller
         AccountClient.AccountDto account = accountClient.getActiveAccount(
                 request.getAccountId(),
                 userId.toString()
@@ -55,6 +58,10 @@ public class TransactionService {
                             + account.getCurrency() + ")");
         }
 
+        return transactionTemplate.execute(status -> saveWithEvent(userId, request));
+    }
+
+    private TransactionResponse saveWithEvent(UUID userId, CreateTransactionRequest request) {
         Transaction transaction = Transaction.builder()
                 .userId(userId)
                 .accountId(request.getAccountId())

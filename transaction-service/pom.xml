@@ -58,6 +58,12 @@
             <artifactId>spring-cloud-starter-openfeign</artifactId>
         </dependency>
 
+        <!-- Resilience4j — circuit breaker around the calls to account-service -->
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-circuitbreaker-resilience4j</artifactId>
+        </dependency>
+
         <!-- Kafka — publishes transaction.created events -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

@@ -1,9 +1,10 @@
 package com.finsight.transactionservice;
 
-import com.finsight.transactionservice.client.AccountClient;
 import com.finsight.transactionservice.entity.OutboxEvent;
 import com.finsight.transactionservice.repository.OutboxEventRepository;
 import com.finsight.transactionservice.repository.TransactionRepository;
+import com.finsight.transactionservice.support.AccountServiceStub;
+import com.finsight.transactionservice.support.AccountServiceStub.Reply;
 import com.finsight.transactionservice.support.Contracts;
 import com.finsight.transactionservice.support.IntegrationTest;
 import com.jayway.jsonpath.JsonPath;
@@ -30,9 +31,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.when;
 
 @IntegrationTest
 class CreateTransactionTest {
@@ -41,7 +40,7 @@ class CreateTransactionTest {
     private int port;
 
     @Autowired
-    private AccountClient accountClient;
+    private AccountServiceStub accountService;
 
     @Autowired
     private TransactionRepository transactions;
@@ -59,11 +58,7 @@ class CreateTransactionTest {
     @BeforeEach
     void setUp() {
         client = RestTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
-
-        AccountClient.AccountDto account = new AccountClient.AccountDto();
-        account.setId(accountId);
-        account.setCurrency("USD");
-        when(accountClient.getActiveAccount(eq(accountId), any())).thenReturn(account);
+        accountService.reply(accountId, Reply.activeIn("USD"));
     }
 
     @Test
