@@ -14,6 +14,12 @@ spring:
       fail-fast: false
   kafka:
     bootstrap-servers: localhost:29092
+    producer:
+      properties:
+        # The defaults wait 1 to 2 minutes for each event while Kafka is down
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000
 
 eureka:
   client:
