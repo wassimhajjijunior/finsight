@@ -13,6 +13,8 @@ import com.finsight.accountservice.support.BankStub.Answer;
 import com.finsight.accountservice.support.IntegrationTest;
 import com.finsight.accountservice.support.Simultaneously;
 import com.jayway.jsonpath.JsonPath;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -67,16 +69,22 @@ class PaymentTest {
     @Autowired
     private BankStub bank;
 
+    @Autowired
+    private CircuitBreakerRegistry circuitBreakers;
+
     private final UUID userId = UUID.randomUUID();
     private final String recipient = newIban();
     private RestTestClient client;
     private UUID accountId;
+    private CircuitBreaker bankCircuit;
 
     @BeforeEach
     void accountHas100AndTheBankAccepts() {
         client = RestTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
         accountId = account(userId, "100", Account.AccountStatus.ACTIVE);
         bank.answer(recipient, Answer.accepted());
+        bankCircuit = circuitBreakers.circuitBreaker("bank");
+        bankCircuit.reset();
     }
 
     @Test
@@ -155,6 +163,32 @@ class PaymentTest {
     }
 
     @Test
+    void bankDown_paymentsWaitWithoutUsingTheirAttempts() {
+        List<Payment> due = duePayments(12, Answer.of(503, ""));
+
+        await().atMost(SOON).pollInterval(Duration.ofMillis(20))
+                .until(() -> bankCircuit.getState() == CircuitBreaker.State.OPEN);
+        due.forEach(payment -> bank.answer(payment.getRecipientIban(), Answer.accepted()));
+
+        due.forEach(payment -> awaitStatus(payment.getId(), PaymentStatus.COMPLETED));
+        assertThat(due).allSatisfy(payment ->
+                assertThat(payments.findById(payment.getId()).orElseThrow().getAttempts())
+                        .isEqualTo(bank.requests(payment.getRecipientIban()).size()));
+    }
+
+    @Test
+    void paymentsThatTheBankCannotRead_doNotStopTheOthers() {
+        List<Payment> unreadable = duePayments(10, Answer.of(400, ""));
+
+        assertThat(unreadable).allSatisfy(payment -> await().atMost(SOON)
+                .until(() -> !bank.requests(payment.getRecipientIban()).isEmpty()));
+
+        assertThat(bankCircuit.getState()).isEqualTo(CircuitBreaker.State.CLOSED);
+        unreadable.forEach(payment -> bank.answer(payment.getRecipientIban(), Answer.accepted()));
+        unreadable.forEach(payment -> awaitStatus(payment.getId(), PaymentStatus.COMPLETED));
+    }
+
+    @Test
     void sameDecisionSeveralTimes_refundsOnce() throws Exception {
         Payment payment = savedPayment(recipient, Instant.now().plus(Duration.ofHours(1)));
 
@@ -169,11 +203,7 @@ class PaymentTest {
 
     @Test
     void simultaneousWorkers_sendEachPaymentOnce() throws Exception {
-        List<String> recipients = Stream.generate(PaymentTest::newIban).limit(8).toList();
-        recipients.forEach(iban ->
-                bank.answer(iban, Answer.accepted().after(Duration.ofMillis(100))));
-        List<Payment> due = payments.saveAll(recipients.stream()
-                .map(iban -> payment(iban, Instant.now())).toList());
+        List<Payment> due = duePayments(8, Answer.accepted().after(Duration.ofMillis(100)));
 
         Simultaneously.run(4, i -> {
             paymentProcessor.sendDuePayments();
@@ -181,7 +211,8 @@ class PaymentTest {
         });
 
         due.forEach(payment -> awaitStatus(payment.getId(), PaymentStatus.COMPLETED));
-        assertThat(recipients).allSatisfy(iban -> assertThat(bank.requests(iban)).hasSize(1));
+        assertThat(due).allSatisfy(payment ->
+                assertThat(bank.requests(payment.getRecipientIban())).hasSize(1));
     }
 
     @Test
@@ -256,6 +287,13 @@ class PaymentTest {
                 .header("X-User-Id", userId.toString())
                 .exchange().expectStatus().isOk()
                 .expectBody(PaymentView.class).returnResult().getResponseBody();
+    }
+
+    private List<Payment> duePayments(int count, Answer answer) {
+        List<String> recipients = Stream.generate(PaymentTest::newIban).limit(count).toList();
+        recipients.forEach(iban -> bank.answer(iban, answer));
+        return payments.saveAll(recipients.stream()
+                .map(iban -> payment(iban, Instant.now())).toList());
     }
 
     private Payment savedPayment(String iban, Instant nextAttemptAt) {
