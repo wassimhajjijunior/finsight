@@ -1,0 +1,14 @@
+{
+  "eventId": "1c9a7a1f-7e6c-4d2f-8b64-3a2a8a1d0b55",
+  "eventType": "budget.threshold.exceeded",
+  "budgetId": "6b1d2a8d-4a1f-4e8f-9c63-1e7e9b5a3c66",
+  "userId": "c2f4f1de-91c5-4c36-8f0c-7f3f6d1e3c33",
+  "budgetName": "Groceries",
+  "category": "FOOD",
+  "amountLimit": 100,
+  "spentAmount": 85,
+  "spentPercentage": 85,
+  "alertThreshold": 80,
+  "currency": "USD",
+  "occurredAt": "2026-01-15T12:00:05.123456"
+}

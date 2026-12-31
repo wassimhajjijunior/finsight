@@ -3,9 +3,11 @@ package com.finsight.budgetservice;
 import com.finsight.budgetservice.entity.OutboxEvent;
 import com.finsight.budgetservice.repository.OutboxEventRepository;
 import com.finsight.budgetservice.support.BudgetUser;
+import com.finsight.budgetservice.support.Contracts;
 import com.finsight.budgetservice.support.IntegrationTest;
 import com.finsight.budgetservice.support.TransactionServiceStub;
 import com.finsight.budgetservice.support.TransactionServiceStub.Reply;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -44,6 +46,9 @@ class BudgetUpdateTest {
 
     @Autowired
     private OutboxEventRepository outbox;
+
+    @Autowired
+    private MeterRegistry metrics;
 
     private BudgetUser user;
 
@@ -98,6 +103,19 @@ class BudgetUpdateTest {
     }
 
     @Test
+    void alertRespectsTheContract() throws Exception {
+        UUID budget = user.createdBudget();
+        transactionService.reply(user.accountId, spent("85"));
+
+        user.refresh(budget).expectStatus().isOk();
+
+        assertThat(alerts(budget)).hasSize(1);
+        Contracts.assertRespected("budget.threshold.exceeded",
+                alerts(budget).getFirst().getPayload(),
+                "eventId", "budgetId", "userId", "occurredAt");
+    }
+
+    @Test
     void incomeDoesNotTriggerARecalculation() {
         UUID budget = user.createdBudget();
         transactionService.reply(user.accountId, spent("30"));
@@ -147,11 +165,14 @@ class BudgetUpdateTest {
         UUID budget = user.createdBudget();
         transactionService.reply(user.accountId, spent("30"));
 
+        double deadLettersBefore = metrics.counter("kafka.dead.letters").count();
+
         publish("not json");
         publish(user.transactionEvent("EXPENSE"));
 
         awaitSpent(budget, "30");
         assertThat(deadLetters()).containsExactly("not json");
+        assertThat(metrics.counter("kafka.dead.letters").count()).isEqualTo(deadLettersBefore + 1);
     }
 
     private void publish(String event) {

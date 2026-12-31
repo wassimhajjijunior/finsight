@@ -1,8 +1,10 @@
 package com.finsight.aiservice;
 
 import com.finsight.aiservice.service.EmbeddingService;
+import com.finsight.aiservice.support.Contracts;
 import com.finsight.aiservice.support.HuggingFaceStub;
 import com.finsight.aiservice.support.IntegrationTest;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.document.Document;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -11,6 +13,7 @@ import org.springframework.kafka.core.KafkaTemplate;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -33,6 +36,9 @@ class TransactionIndexingTest {
     @Autowired
     private JdbcTemplate jdbc;
 
+    @Autowired
+    private MeterRegistry metrics;
+
     private final String userId = newId();
 
     @Test
@@ -46,7 +52,8 @@ class TransactionIndexingTest {
         // Same partition: once the third event is handled, the first two are as well
         await().atMost(SOON).untilAsserted(() ->
                 assertThat(indexedTexts(userId)).anyMatch(text -> text.contains("Bakery")));
-        assertThat(indexedTexts(userId)).hasSize(2);
+        assertThat(indexedTexts(userId)).hasSize(2).allSatisfy(text -> assertThat(text)
+                .contains("EXPENSE", "12.5", "USD", "FOOD", "Weekly shopping", "2026-01-15"));
     }
 
     @Test
@@ -57,6 +64,18 @@ class TransactionIndexingTest {
 
         await().atMost(SOON).untilAsserted(() ->
                 assertThat(indexedTexts(userId)).hasSize(1));
+    }
+
+    @Test
+    void malformedEvent_isCountedAsADeadLetterAndDoesNotBlockTheNextOne() {
+        double deadLettersBefore = metrics.counter("kafka.dead.letters").count();
+
+        publish("not json");
+        publish(event(userId, "Market"));
+
+        await().atMost(SOON).untilAsserted(() ->
+                assertThat(indexedTexts(userId)).hasSize(1));
+        assertThat(metrics.counter("kafka.dead.letters").count()).isEqualTo(deadLettersBefore + 1);
     }
 
     @Test
@@ -84,11 +103,8 @@ class TransactionIndexingTest {
     }
 
     private static String event(String user, String merchant) {
-        return """
-                {"eventId": "%s", "transactionId": "%s", "userId": "%s", "type": "EXPENSE",
-                 "category": "FOOD", "amount": 12.5, "currency": "USD", "merchant": "%s",
-                 "description": "test", "transactionDate": "2026-01-15T12:00:00"}
-                """.formatted(newId(), newId(), user, merchant);
+        return Contracts.event("transaction.created", Map.of(
+                "eventId", newId(), "transactionId", newId(), "userId", user, "merchant", merchant));
     }
 
     private static String newId() {

@@ -1,0 +1,15 @@
+{
+  "eventId": "0b8f6f0e-6d5b-4c1e-9a53-2f1f7f0c9a11",
+  "eventType": "transaction.created",
+  "transactionId": "5a0c1f7c-3f0e-4d7e-8b52-0d6d8a4f2b22",
+  "userId": "c2f4f1de-91c5-4c36-8f0c-7f3f6d1e3c33",
+  "accountId": "e7a9d3b1-2c4d-4b8a-9d6e-1a2b3c4d5e44",
+  "type": "EXPENSE",
+  "category": "FOOD",
+  "amount": 12.5,
+  "currency": "USD",
+  "description": "Weekly shopping",
+  "merchant": "Market",
+  "transactionDate": "2026-01-15T12:00:00",
+  "occurredAt": "2026-01-15T12:00:05.123456"
+}

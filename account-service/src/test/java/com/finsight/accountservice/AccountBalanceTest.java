@@ -5,7 +5,9 @@ import com.finsight.accountservice.event.TransactionCreatedEvent;
 import com.finsight.accountservice.event.TransactionCreatedEvent.TransactionType;
 import com.finsight.accountservice.repository.AccountRepository;
 import com.finsight.accountservice.service.BalanceService;
+import com.finsight.accountservice.support.Contracts;
 import com.finsight.accountservice.support.IntegrationTest;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,6 +20,7 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -47,6 +50,9 @@ class AccountBalanceTest {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Autowired
+    private MeterRegistry metrics;
 
     private final UUID userId = UUID.randomUUID();
     private UUID accountId;
@@ -114,6 +120,7 @@ class AccountBalanceTest {
     void eventForAnUnknownAccount_isKeptInTheDeadLetterTopicAndNotMarkedAsProcessed() {
         String eventId = newId();
         String event = event(eventId, UUID.randomUUID(), "INCOME", "10");
+        double deadLettersBefore = metrics.counter("kafka.dead.letters").count();
 
         publish(event);
         publish("not json");
@@ -121,6 +128,7 @@ class AccountBalanceTest {
 
         awaitBalance("5");
         assertThat(deadLetters(2)).containsExactlyInAnyOrder(event, "not json");
+        assertThat(metrics.counter("kafka.dead.letters").count()).isEqualTo(deadLettersBefore + 2);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM processed_events WHERE event_id = ?",
                 Integer.class, eventId)).isZero();
     }
@@ -130,11 +138,9 @@ class AccountBalanceTest {
     }
 
     private String event(String eventId, UUID account, String type, String amount) {
-        return """
-                {"eventId": "%s", "eventType": "transaction.created", "userId": "%s",
-                 "accountId": "%s", "type": "%s", "category": "OTHER", "amount": %s,
-                 "currency": "USD", "transactionDate": "2026-01-15T12:00:00"}
-                """.formatted(eventId, userId, account, type, amount);
+        return Contracts.event("transaction.created", Map.of(
+                "eventId", eventId, "userId", userId.toString(), "accountId", account.toString(),
+                "type", type, "amount", new BigDecimal(amount)));
     }
 
     private void awaitBalance(String amount) {
