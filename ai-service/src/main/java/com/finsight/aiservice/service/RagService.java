@@ -8,7 +8,6 @@ import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.document.Document;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.UUID;
@@ -42,36 +41,34 @@ public class RagService {
      * Process a chat message using RAG + tool calling.
      *
      * Flow:
-     * 1. Save user message to chat history
-     * 2. Retrieve relevant past transactions from pgvector (RAG)
-     * 3. Load recent chat history for conversation continuity
-     * 4. Call LLM with: system prompt + history + RAG context + tools
-     * 5. LLM may call tools (getAccountBalances, getRecentTransactions)
-     * 6. Save assistant response to chat history
-     * 7. Return response
+     * 1. Retrieve relevant past transactions from pgvector (RAG)
+     * 2. Load recent chat history for conversation continuity
+     * 3. Call LLM with: system prompt + history + RAG context + tools
+     * 4. LLM may call tools (getAccountBalances, getRecentTransactions)
+     * 5. Save the question and the answer to chat history
+     * 6. Return response
+     *
+     * Not transactional on purpose: the model can take many seconds, and a transaction would
+     * keep a database connection busy during all of them.
      */
-    @Transactional
     public ChatResponse chat(String userId, ChatRequest request) {
 
         String sessionId = request.getSessionId() != null
                 ? request.getSessionId()
                 : UUID.randomUUID().toString();
 
-        // Step 1: Save user message
-        saveMessage(userId, sessionId, "user", request.getMessage());
-
-        // Step 2: Retrieve relevant transactions from pgvector.
+        // Step 1: Retrieve relevant transactions from pgvector.
         // Retrieval is best-effort: when the embedding provider is unavailable,
         // the assistant still answers using live data through tool calls.
         List<Document> relevantDocs = retrieveSafely(request.getMessage(), userId);
 
         String ragContext = buildRagContext(relevantDocs);
 
-        // Step 3: Load recent conversation history (last 10 messages)
+        // Step 2: Load recent conversation history (last 10 messages)
         String conversationHistory = loadConversationHistory(
                 userId, sessionId, 10);
 
-        // Step 4 + 5: Set userId for tool calls, then call LLM
+        // Step 3 + 4: Set userId for tool calls, then call LLM
         ToolService.setCurrentUser(userId);
         String answer;
         try {
@@ -89,7 +86,9 @@ public class RagService {
             ToolService.clearCurrentUser();
         }
 
-        // Step 6: Save assistant response
+        // Step 5: Two statements, not one transaction: created_at would be the same for both,
+        // and the history is sorted by it
+        saveMessage(userId, sessionId, "user", request.getMessage());
         saveMessage(userId, sessionId, "assistant", answer);
 
         log.info("Chat processed: userId={} sessionId={} " +

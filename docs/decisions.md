@@ -57,7 +57,7 @@ total outlast the circuit breaker's 30-second open state.
 events, but they lose ordering and add topics.
 
 **Price.** Retries block the partition for up to 40 seconds. Nothing replays or monitors
-the dead-letter topics yet.
+the dead-letter topics yet (solved by decision 18).
 
 ## 5. Failed emails are recorded in their own transaction
 
@@ -191,3 +191,107 @@ payment stays `PENDING` and the same request is sent again, less and less often.
 **Price.** The client must ask for the result. Payments are sent one after the other, so a bank
 that times out slows down the others. A payment without a decision stays `PENDING`, and
 someone must notice it.
+
+## 16. The gateway remembers an address for 5 seconds only
+
+**Problem.** After a restart, `account-service` had a new address, and the gateway called the old
+one for 10 minutes. In the test, `bank-simulator` had received the old address, so it got the
+requests of our users.
+
+**Cause.** Eureka gives the gateway a host name, and Docker's DNS says that the address of this
+name is valid for 600 seconds. The gateway believed it.
+
+**Decision.** Limit the DNS cache of the gateway's HTTP client to 5 seconds.
+
+**Rejected.** Registering IP addresses in Eureka instead of names. It is common with Docker, but
+it changes every service, and the gateway can still use an old copy of the registry for about a
+minute.
+
+**Price.** A few more DNS requests, to a server on the same machine.
+
+## 17. Several outbox relays can run, and a relay gives up quickly when Kafka is down
+
+**Problem.** Two instances of a service read the same outbox rows and sent every event twice. When
+Kafka was down, the relay waited up to 2 minutes for each of 100 events, with a database
+transaction open the whole time.
+
+**Decision.** `SELECT ... FOR UPDATE SKIP LOCKED`: each instance takes rows that the other did
+not lock. After a timeout, the relay stops and tries again 5 seconds later. An event that Kafka
+refuses for another reason, such as its size, does not block the others. Sent events are deleted
+after 7 days.
+
+**Rejected.**
+- One relay at a time, with a lock. It keeps the order between events, but no consumer needs that
+  order: balances are additions, and budgets are recalculated.
+- Debezium. It reads the database log and needs no relay, but it is one more system to run.
+
+**Price.** Two events saved one after the other can arrive in the other order. An event can still
+be sent twice after a crash, so consumers keep removing duplicates.
+
+## 18. Dead letters raise an alert and are replayed by hand
+
+**Problem.** An event in a dead-letter topic was safe, but nobody knew that it was there.
+
+**Decision.** Each consumer counts its dead letters. Prometheus raises an alert when the number
+grows. `scripts/replay-dead-letters.sh` sends the events back to the original topic.
+
+**Rejected.** Replaying automatically. The event already failed 5 times, and without a fix it
+fails again, for ever.
+
+**Price.** The replay reaches every consumer, not only the one that failed. The others skip it as
+a duplicate, so `processed_events` must never be emptied.
+
+## 19. Event contracts are example files in the repository
+
+**Problem.** If `transaction-service` renamed a field, its tests and the tests of the consumers
+still passed, and the events failed in production.
+
+**Decision.** `contracts/` holds one example per event. The sender's test compares a real event with
+the example. The receivers' tests use the example as input. Whoever changes a field breaks a test.
+
+**Rejected.**
+- Pact or Spring Cloud Contract. They are made for teams with separate repositories, and need a
+  broker or generated code. Here, everything is in one repository.
+- A schema registry with Avro. It checks at run time and is the usual choice for many teams, but
+  it is one more server.
+- Shared Java classes. All services would have to be updated and deployed together.
+
+**Price.** The example shows one case only. The HTTP calls between services have no contract yet.
+
+## 20. No remote call inside a database transaction
+
+**Problem.** `transaction-service` called `account-service` inside its database transaction, and
+the chat called the model inside one. Each waiting request kept a database connection. The pool has
+10, so 10 slow calls would stop the whole service, even for requests that call nobody.
+
+**Decision.** Call first, then open a short transaction for the writes. Every call has a timeout.
+
+**Rejected.**
+- A bigger pool. It only moves the limit, and the database has its own maximum.
+- `spring.datasource.connection-fetch: lazy`. It takes the connection at the first query, so it
+  works only while nobody adds a query before the call. The code should show the intention.
+
+**Price.** The account can be closed between the check and the save. This was already true: a
+transaction in one database does not lock a row in another.
+
+`budget-service` still calls `transaction-service` inside a transaction, because it must keep its
+row lock (decision 1). The wait is limited to 3 seconds, and the circuit opens after 5 failures.
+
+## 21. What opens a circuit, and what happens to work that waits
+
+**Problem.** A circuit breaker counts every exception as a failure by default. A 404 is an exception
+in Feign, so one user sending 5 unknown account IDs would block the transactions of everyone.
+
+**Decision.**
+- A 4xx is ignored: it proves that the other service works.
+- There is no fallback in `transaction-service`: without an answer, nothing is saved.
+- For the bank, payments are not even claimed while the circuit is open. They keep their place, and
+  are sent as soon as the bank is back.
+- For the chat, the search in past transactions is optional. The circuit skips it, and the model
+  still answers.
+
+**Rejected.** Automatic retries between services. The user is waiting, and 3 services in a row that each
+try 3 times send 27 calls to the one that is already in trouble.
+
+**Price.** Each instance has its own circuit, so each one must see 5 failures. A 429 ("too many
+requests") is also ignored, although it asks for a pause.

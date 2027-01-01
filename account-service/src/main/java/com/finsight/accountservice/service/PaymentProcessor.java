@@ -22,7 +22,9 @@ public class PaymentProcessor {
     @Scheduled(fixedDelayString = "${bank.poll-delay}")
     public void sendDuePayments() {
         Optional<Payment> next;
-        while ((next = paymentService.claimNext()).isPresent()) {
+        // Checked before claiming: each claim doubles the delay before the next attempt, so
+        // payments would keep waiting for minutes after the bank is back
+        while (bankClient.isAvailable() && (next = paymentService.claimNext()).isPresent()) {
             Payment payment = next.get();
             bankClient.pay(payment)
                     .ifPresent(decision -> paymentService.settle(payment, decision));

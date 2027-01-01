@@ -124,7 +124,9 @@ transaction.
 **Idempotent consumers.** Kafka gives at-least-once delivery, so duplicates are
 normal, not exceptional. Consumers keep a `processed_events` table and skip event IDs
 they have already handled. Correctness lives in the consumer, not the broker. An event
-that keeps failing is retried with backoff, then moved to a dead-letter topic.
+that keeps failing is retried with backoff, then moved to a dead-letter topic. Prometheus
+raises an alert, and `scripts/replay-dead-letters.sh` sends the events back once the cause
+is fixed.
 
 **API gateway as trust boundary.** The gateway validates the JWT once, strips the
 `Authorization` header, and injects `X-User-Id` / `X-User-Email` / `X-User-Role`.
@@ -163,7 +165,7 @@ email needs no saga, because it does not undo a recorded transaction.
 | AI | Spring AI 2.0, Groq (chat), HuggingFace Inference (embeddings) |
 | Data | PostgreSQL 15/16, pgvector, Redis 7, Flyway |
 | Messaging | Apache Kafka, transactional outbox, idempotent consumers |
-| Resilience | Resilience4j circuit breaker and timeouts (budget → transaction), timeouts and saved retries (account → bank), Kafka retries and dead-letter topics |
+| Resilience | Resilience4j circuit breakers and timeouts between services, to the bank and to Hugging Face; saved retries for payments; Kafka retries and dead-letter topics |
 | Observability | Micrometer, Prometheus, Grafana, Zipkin, Loki / Promtail |
 | Packaging | Multi-stage Docker builds, Docker Compose |
 | CI | GitHub Actions |
@@ -299,8 +301,8 @@ contracts. Cost: no ad-hoc cross-domain reporting.
 
 **Transactional outbox instead of dual writes** — guarantees "business change
 committed ⇒ event will eventually publish". Cost: polling latency, plus the outbox
-table needs pruning. Debezium CDC would remove the polling; the trade-off is
-documented rather than hidden.
+table must be cleaned (sent events are deleted after 7 days). Debezium CDC would remove
+the polling; the trade-off is documented rather than hidden.
 
 **At-least-once delivery plus consumer deduplication** — simpler and more robust than
 attempting exactly-once semantics across a broker and a database.
@@ -336,8 +338,10 @@ finsight/
 ├── eureka-server/          # service discovery
 ├── config-server/          # optional centralized config
 ├── bank-simulator/         # plays an external bank, for demos
+├── contracts/              # one example of each event, checked by its sender and receivers
+├── scripts/                # replay of dead letters
 ├── infrastructure/
-│   ├── prometheus/         # scrape configuration
+│   ├── prometheus/         # scrape configuration and alerts
 │   ├── grafana/            # dashboards-as-code provisioning
 │   └── promtail/           # log shipping
 ├── docs/decisions.md       # design decisions and their trade-offs
@@ -383,13 +387,13 @@ Integration tests start one service with a real PostgreSQL, Kafka or Redis in
 
 | Service | What is tested |
 |---|---|
-| `api-gateway` | forged identity headers, invalid tokens, login rate limit |
+| `api-gateway` | forged identity headers, invalid tokens, login rate limit, short DNS cache |
 | `auth-service` | single-use refresh tokens and unique emails under simultaneous requests |
 | `account-service` | account ownership, balances with duplicate and simultaneous events, transfers, payments when the bank refuses, is late or is down |
-| `transaction-service` | spending totals, transaction and event saved together, event sent to Kafka |
+| `transaction-service` | spending totals, transaction and event saved together, event sent to Kafka once with several instances, `account-service` slow or down |
 | `budget-service` | updates from events, duplicates, retries, dead letters, circuit breaker, row lock |
 | `notification-service` | one email per event, failed emails recorded and retried, dead letters |
-| `ai-service` | indexing once per event, retry, search limited to the user's own data |
+| `ai-service` | indexing once per event, retry, search limited to the user's own data, chat history, models slow or down |
 
 ---
 
@@ -416,19 +420,18 @@ demonstrates.
 - **Transfers and payments are not in the transaction history.** They change the balance,
   but `transaction-service` and the budgets do not know about them.
 - **A payment can stay `PENDING` for as long as the bank gives no decision.** It is retried
-  every 10 minutes at most, but nobody is alerted. The bank call has timeouts and retries,
-  and no circuit breaker.
-- **No test runs all services together.** Each service is tested alone, so nothing
-  automated checks that an event published by one service still suits its consumers. The
-  AI chat with a real model is not tested either.
+  every 10 minutes at most, but nobody is alerted.
+- **The Groq call has a timeout and one retry, but no circuit breaker.** During an outage,
+  each chat request can wait about a minute before its error.
+- **No test runs all services together.** Each service is tested alone. The events between
+  them are checked against `contracts/`, but the HTTP calls between services are not. The AI
+  chat with a real model is not tested either.
 - **Tracing covers `ai-service` only.** The other services lack the Spring Boot 4 Zipkin
   starter, and no service reads the correlation ID set by the gateway.
 - **Logs do not reach Loki.** Promtail reads files that the services do not write in
   Compose, and Grafana has no Loki datasource.
-- **After a container restarts, the gateway can call its old address for 10 minutes.** Docker's
-  DNS says that an address is valid for 600 seconds, and the gateway keeps it that long.
-  If another container received the old address, it gets the requests.
-- **Dead-letter topics are not monitored or replayed automatically.**
+- **Alerts are only visible in Prometheus** (http://localhost:9090/alerts). There is no
+  Alertmanager, so nobody receives a message. Dead letters are replayed by hand.
 - **`config-server` points at an external Git repository** and is disabled in the
   Compose stack.
 
@@ -440,10 +443,14 @@ demonstrates.
 |---|---|---|
 | 0 | Microservices, database per service, outbox, idempotent consumers, gateway | ✅ done |
 | 1 | Containerization, Compose stack, CI | ✅ done |
-| 2 | Observability: metrics, dashboards, tracing, log correlation | 🟡 partial |
-| 3 | Kubernetes manifests and GitOps delivery | ⬜ next |
-| 4 | Security hardening: RBAC enforcement, CORS, secret management | ⬜ planned |
-| 5 | RAG evaluation harness and quality gates | ⬜ planned |
+| 2 | Integration tests with real databases and Kafka | ✅ done |
+| 3 | Balances, transfers, and a payment saga | ✅ done |
+| 4 | Kafka reliability and resilience between services | ✅ done |
+| 5 | Security hardening: RBAC enforcement, CORS, secret management | ⬜ next |
+| 6 | Web frontend with Angular, through the gateway only | ⬜ planned |
+| 7 | Observability: metrics, dashboards, tracing, log correlation | 🟡 partial |
+| 8 | Kubernetes manifests, GitOps delivery, load tests with k6 | ⬜ planned |
+| 9 | RAG evaluation harness and quality gates | ⬜ planned |
 
 ---
 

@@ -12,10 +12,44 @@ spring:
         max-interval: 2000
         max-attempts: 6
       fail-fast: false
+    openfeign:
+      circuitbreaker:
+        enabled: true
+      client:
+        config:
+          default:
+            connect-timeout: 2000
+            read-timeout: 3000
+    circuitbreaker:
+      resilience4j:
+        # Run the call on the request thread; the Feign timeouts above already bound it.
+        disable-thread-pool: true
   kafka:
     bootstrap-servers: localhost:29092
+    producer:
+      properties:
+        # The defaults wait 1 to 2 minutes for each event while Kafka is down
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000
 
 eureka:
   client:
     service-url:
       defaultZone: ${EUREKA_DEFAULT_ZONE:http://localhost:8761/eureka/}
+
+# After 5+ calls with at least half failing, stop calling account-service
+# for 30 seconds, then let 2 trial calls decide whether to resume.
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 2
+        # A 4xx is a correct answer. If it counted as a failure, one user sending
+        # unknown account IDs would block everyone.
+        ignore-exceptions:
+          - feign.FeignException.FeignClientException

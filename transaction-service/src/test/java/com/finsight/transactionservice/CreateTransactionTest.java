@@ -1,9 +1,11 @@
 package com.finsight.transactionservice;
 
-import com.finsight.transactionservice.client.AccountClient;
 import com.finsight.transactionservice.entity.OutboxEvent;
 import com.finsight.transactionservice.repository.OutboxEventRepository;
 import com.finsight.transactionservice.repository.TransactionRepository;
+import com.finsight.transactionservice.support.AccountServiceStub;
+import com.finsight.transactionservice.support.AccountServiceStub.Reply;
+import com.finsight.transactionservice.support.Contracts;
 import com.finsight.transactionservice.support.IntegrationTest;
 import com.jayway.jsonpath.JsonPath;
 import org.apache.kafka.clients.consumer.Consumer;
@@ -29,9 +31,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.when;
 
 @IntegrationTest
 class CreateTransactionTest {
@@ -40,7 +40,7 @@ class CreateTransactionTest {
     private int port;
 
     @Autowired
-    private AccountClient accountClient;
+    private AccountServiceStub accountService;
 
     @Autowired
     private TransactionRepository transactions;
@@ -58,15 +58,11 @@ class CreateTransactionTest {
     @BeforeEach
     void setUp() {
         client = RestTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
-
-        AccountClient.AccountDto account = new AccountClient.AccountDto();
-        account.setId(accountId);
-        account.setCurrency("USD");
-        when(accountClient.getActiveAccount(eq(accountId), any())).thenReturn(account);
+        accountService.reply(accountId, Reply.activeIn("USD"));
     }
 
     @Test
-    void publishesTheEventToKafka() {
+    void publishesTheEventToKafka() throws Exception {
         String created = new String(create("USD").expectStatus().isCreated()
                 .expectBody().returnResult().getResponseBody());
         String transactionId = JsonPath.read(created, "$.id");
@@ -78,11 +74,10 @@ class CreateTransactionTest {
         assertThat(payload)
                 .containsEntry("transactionId", transactionId)
                 .containsEntry("userId", userId.toString())
-                .containsEntry("accountId", accountId.toString())
-                .containsEntry("type", "EXPENSE")
-                .containsEntry("category", "FOOD")
-                .containsEntry("transactionDate", "2026-01-15T12:00:00");
-        assertThat((String) payload.get("eventId")).isNotBlank().isNotEqualTo(transactionId);
+                .containsEntry("accountId", accountId.toString());
+        assertThat((String) payload.get("eventId")).isNotEqualTo(transactionId);
+        Contracts.assertRespected("transaction.created", event.value(),
+                "eventId", "transactionId", "userId", "accountId", "occurredAt");
     }
 
     @Test
@@ -108,6 +103,7 @@ class CreateTransactionTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("accountId", accountId, "type", "EXPENSE", "category", "FOOD",
                         "amount", 12.5, "currency", currency,
+                        "description", "Weekly shopping", "merchant", "Market",
                         "transactionDate", "2026-01-15T12:00:00"))
                 .exchange();
     }

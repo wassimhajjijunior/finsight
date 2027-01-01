@@ -51,10 +51,9 @@ public class BudgetUser {
 
     /** A transaction.created event for this user, on 15 January. */
     public String transactionEvent(String type) {
-        return """
-                {"eventId": "%s", "userId": "%s", "accountId": "%s", "type": "%s",
-                 "category": "FOOD", "amount": 1, "transactionDate": "2026-01-15T12:00:00"}
-                """.formatted(UUID.randomUUID(), id, accountId, type);
+        return Contracts.event("transaction.created", Map.of(
+                "eventId", UUID.randomUUID().toString(), "userId", id.toString(),
+                "accountId", accountId.toString(), "type", type));
     }
 
     private BudgetView view(RestTestClient.ResponseSpec response) {

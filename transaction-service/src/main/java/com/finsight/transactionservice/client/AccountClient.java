@@ -9,6 +9,9 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import java.math.BigDecimal;
 import java.util.UUID;
 
+// No fallback on purpose: without an answer, nobody knows whether the account is active
+// or which currency it holds, so the transaction must not be saved.
+//
 // name must match exactly how account-service registered with Eureka
 // Feign resolves this name via Eureka to get the actual IP:port
 @FeignClient(name = "account-service")

@@ -33,8 +33,20 @@ Step 2, events and sagas:
 - [ ] 15. Idempotency keys: a retry must not move money twice
 - [ ] 16. The payment saga: undoing a step instead of rolling back
 - [ ] 17. Timeouts: "I don't know" is not "it failed"
+- [ ] 18. A crash test, and a bug in another service
 
-Study order: 1, 2, 5, 4, 10, 13, 14, 15, 16, 17, then the rest.
+Step 3, Kafka reliability:
+
+- [ ] 19. Two relays, and a Kafka that doesn't answer
+- [ ] 20. Dead letters: notice, fix, replay
+- [ ] 21. Contracts between services
+
+Step 4, resilience:
+
+- [ ] 22. A slow service must not take your database connections
+- [ ] 23. What must not open a circuit
+
+Study order: 1, 2, 5, 4, 22, 23, 10, 13, 14, 15, 16, 17, 19, 20, 21, then the rest.
 
 ---
 
@@ -66,8 +78,8 @@ the event. The budget is also a few seconds late (eventual consistency).
 - *Can the outbox send an event twice?* Yes. If the app stops after sending and before
   marking the row as published, the row is sent again. The outbox gives at-least-once
   delivery, so consumers must accept duplicates.
-- *What happens with two instances of the service?* Both could read the same rows and send
-  them twice. This isn't solved yet. The usual fix is `SELECT ... FOR UPDATE SKIP LOCKED`.
+- *What happens with two instances of the service?* Each one locks different rows with
+  `SELECT ... FOR UPDATE SKIP LOCKED`. See topic 19.
 - *What is better than polling every 5 seconds?* Change data capture with Debezium, which
   reads the database log. It is faster, but it is one more system to run.
 
@@ -129,8 +141,8 @@ lost, with no trace.
 **Why not Spring's `@RetryableTopic`?** It doesn't block the other events, but it loses
 their order and adds a topic per retry level.
 
-**What it costs.** One failing event holds up its partition for 40 seconds. Nobody watches
-the dead-letter topics yet.
+**What it costs.** One failing event holds up its partition for 40 seconds. Someone must also
+notice the dead letters: see topic 20.
 
 **Explain it in 30 seconds.**
 > I separate failures that can heal from failures that can't. A mail server that is down
@@ -369,8 +381,7 @@ its tests. To limit that, all tests of one service share the same containers.
   integration tests, few end-to-end tests.
 - *How do tests stay independent if they share a database?* Each test creates its own random
   user, so it never sees another test's data. Nothing needs to be cleaned.
-- *What is missing?* A contract test. Nothing automated checks that the event written by
-  `transaction-service` is still readable by `budget-service`.
+- *What is missing?* A check of the HTTP calls between services. For events, see topic 21.
 - *Why an annotation, `@IntegrationTest`?* Spring reuses a started application when the test
   configuration is identical. One annotation keeps it identical.
 
@@ -710,7 +721,7 @@ need a way to ask "did you do payment X?" before you send it again.
 - *What is jitter?* A random part added to the delay, so that many clients don't all retry at the
   same moment. There is only one client here, so it isn't needed yet.
 - *Would a circuit breaker help?* Yes, during a long outage: it stops calls that will fail anyway.
-  It doesn't replace the retries. It is planned for the resilience step.
+  It doesn't replace the retries. See topic 23.
 
 **Study.**
 1. [Timeouts, retries, and backoff with jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/), AWS. The best text on this topic.
@@ -718,3 +729,288 @@ need a way to ask "did you do payment X?" before you send it again.
 
 **In the code.** `BankClient.pay`, then `PaymentTest.neverRefundsWithoutADecisionFromTheBank`.
 To see it live, pay an IBAN that ends with `0003` (see the README).
+
+---
+
+## 18. A crash test, and a bug in another service
+
+**The problem.** I killed `account-service` to test the payment saga. The saga was fine, but every
+request through the gateway failed for 10 minutes.
+
+**How the cause was found.** Compare what each part believes:
+
+| Who | Address of `account-service` |
+|---|---|
+| Docker (the truth) | `172.22.0.13` |
+| Eureka | `172.22.0.13` |
+| The gateway's error log | `172.22.0.10`, which now belongs to `bank-simulator` |
+
+So Eureka was right and the gateway was wrong. The gateway receives a *name* from Eureka and asks
+Docker's DNS for the address. The DNS answer said "valid for 600 seconds", which is exactly how
+long the failure lasted.
+
+**The decision.** The gateway keeps an address for 5 seconds at most.
+
+**Why is this dangerous, and not only slow?** Addresses are reused. The requests, with the user's
+identity headers, went to another service.
+
+**Explain it in 30 seconds.**
+> I killed a service on purpose to test my saga. The saga recovered, but the gateway kept calling
+> the old IP. Eureka had the right data, so I looked at the DNS answer: its TTL was 600 seconds,
+> the exact length of the outage. I limited the DNS cache to 5 seconds and repeated the same
+> crash: it now recovers immediately.
+
+**Questions that usually follow.**
+- *What is a TTL?* The time during which a DNS answer can be reused without asking again.
+- *Do the other services have this problem?* Less. Java's own DNS cache keeps an address for 30
+  seconds, and the gateway doesn't use it: Netty has its own.
+- *And in Kubernetes?* A Service has a stable address that doesn't change when a pod restarts, so
+  the problem mostly disappears.
+
+**Study.**
+1. [Reactor Netty reference, "Host Name Resolution"](https://projectreactor.io/docs/netty/release/reference/http-client.html).
+2. [Service discovery](https://microservices.io/patterns/client-side-discovery.html), microservices.io.
+
+**In the code.** `HttpClientConfig` in `api-gateway`. It is 3 lines: finding them was the work.
+
+---
+
+## 19. Two relays, and a Kafka that doesn't answer
+
+**The problem.** The outbox (topic 1) had two weaknesses:
+
+- With two instances of a service, both read the same rows and sent every event twice.
+- With Kafka down, the relay waited up to 2 minutes *per event*, for 100 events, with a database
+  transaction open.
+
+**The decision.**
+- `FOR UPDATE` locks the rows that a relay reads. `SKIP LOCKED` tells the other relay to take the
+  next rows, not to wait.
+- The Kafka timeouts are now 5 to 10 seconds, and the relay stops after the first timeout. If Kafka
+  doesn't answer for one event, it won't answer for the next 99.
+
+**Why not stop after every error?** An event can be too big for Kafka. It fails each time, and it
+would block all the others for ever. So the relay asks *why* it failed: "Kafka is not there" stops
+the batch, "this event is wrong" doesn't.
+
+**What it costs.** Two relays don't keep the order between events. This is fine here, because
+additions and recalculations give the same result in any order.
+
+**Explain it in 30 seconds.**
+> My relay reads the outbox with FOR UPDATE SKIP LOCKED, so I can run several instances without
+> sending events twice. It also fails fast: one timeout stops the batch, because holding a
+> database transaction open while a broker is down turns one outage into two.
+
+**Questions that usually follow.**
+- *Is it exactly-once now?* No. If the relay crashes after sending and before its commit, the event
+  is sent again. It is at-least-once, with consumers that remove duplicates.
+- *What if you need the order?* Run one relay at a time, with a lock, and use the same Kafka key for
+  the events that must stay in order.
+- *Why delete old events after 7 days?* The table would grow for ever. 7 days leave time to
+  investigate.
+
+**Study.**
+1. [Transactional outbox](https://microservices.io/patterns/data/transactional-outbox.html), microservices.io.
+2. [Outbox Event Router](https://debezium.io/documentation/reference/stable/transformations/outbox-event-router.html),
+   Debezium. The alternative without a relay: interviewers like this question.
+
+**In the code.** `OutboxRelayService`, then `OutboxRelayServiceTest` (2 short tests) and
+`OutboxRelayTest`.
+
+---
+
+## 20. Dead letters: notice, fix, replay
+
+**The problem.** A dead-letter topic is useless if nobody looks at it. The event isn't lost, but the
+balance is still wrong.
+
+**The decision.** Three steps:
+
+1. **Notice.** Each consumer increments a counter, `kafka_dead_letters_total`. Prometheus raises an
+   alert when it grows.
+2. **Fix.** The log gives the topic, the key and the error.
+3. **Replay.** `scripts/replay-dead-letters.sh transaction.created` sends the events back.
+
+**Why is a replay safe?** All the consumers receive the event again, even those that handled it the
+first time. They find its ID in `processed_events` and skip it. The consumer that failed doesn't
+have the ID, because its transaction was rolled back (topic 4).
+
+**A detail that surprises people.** Prometheus calculates an increase between two values. If the
+counter appears for the first time with the value 1, there is no increase to see, and no alert. So
+the counter is created at startup, with 0.
+
+**What it costs.** A person must act. And `processed_events` must be kept, or a late replay would
+count the money twice.
+
+**Explain it in 30 seconds.**
+> Dead letters are counted, and an alert fires when the counter increases. After fixing the cause, I
+> replay them with a script. It is safe because every consumer is idempotent.
+
+**Questions that usually follow.**
+- *Why not replay automatically?* The event already failed 5 times. Without a fix, it would go
+  round in circles.
+- *What do you alert on besides dead letters?* Consumer lag: how many events are waiting. It isn't
+  measured here yet.
+
+**Study.**
+1. [Dead letter queue](https://www.confluent.io/learn/kafka-dead-letter-queue/), Confluent.
+2. [Alerting rules](https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/), Prometheus.
+
+**In the code.** `KafkaConfig` in `account-service`, `infrastructure/prometheus/alerts.yml`, and the
+script.
+
+---
+
+## 21. Contracts between services
+
+**The problem.** `transaction-service` renames `amount` to `value`. Its tests pass. The tests of
+`account-service` pass too, because they use an event written by hand, with the old name. Everything
+is green, and balances stop moving in production.
+
+**The decision.** One example per event, in `contracts/`, used on both sides:
+
+| Side | What its test does |
+|---|---|
+| Sender | creates a real event and compares it with the example |
+| Receivers | receive the example and check the result: a balance, an email |
+
+The sender may *add* fields. It can't remove or rename one without breaking its own test.
+
+**Why not test all the services together?** It would find this bug, but it is slow, fragile, and
+doesn't say who is wrong. A contract test is as fast as a normal test.
+
+**Why not share the Java class?** Then all the services depend on the same library, and must be
+updated together. That is a "distributed monolith": the costs of microservices without the freedom.
+
+**What it costs.** An example isn't a full schema: it doesn't say which fields can be empty.
+
+**Explain it in 30 seconds.**
+> Each event has one example file. The producer's test checks that it still sends that, and the
+> consumers' tests use it as input. If someone renames a field, a test fails before the merge. With
+> separate repositories I would use Pact or a schema registry.
+
+**Questions that usually follow.**
+- *How do you rename a field, then?* In three steps: add the new field, move the consumers to it,
+  then remove the old one.
+- *What is a backward compatible change?* One that old consumers survive, such as a new field. It
+  works because they ignore fields they don't know.
+
+**Study.**
+1. [Contract test](https://martinfowler.com/bliki/ContractTest.html), Martin Fowler. Two minutes.
+2. [Consumer-driven contracts](https://martinfowler.com/articles/consumerDrivenContracts.html). Longer,
+   for when you want the full idea.
+
+**In the code.** `contracts/transaction.created.json`, then `Contracts` in `budget-service`, which is on
+both sides.
+
+---
+
+## 22. A slow service must not take your database connections
+
+**The problem.** To save a transaction, `transaction-service` first asks `account-service` whether the
+account is active. The whole method was `@Transactional`:
+
+1. Spring takes a database connection from the pool, which has 10.
+2. The code calls `account-service` and waits.
+3. Only then does it use the connection.
+
+If `account-service` becomes slow, 10 waiting requests hold all 10 connections. Request 11 only wants to
+*read* transactions, and it fails too. One slow service has stopped another: a **cascading failure**.
+
+**The decision.** Call first, with no transaction. Then open a short one for the two writes, with
+`TransactionTemplate`. The chat had the same problem, with a model that can take 30 seconds.
+
+**Measured.** Real containers, `account-service` frozen, 15 users saving at the same time:
+
+| | Before | After |
+|---|---|---|
+| Another user *reads* transactions | error 500 after 27.7 s | OK in 0.05 s |
+| The 15 saves | error after 55 s or more | error in less than 3 s |
+| The next save | error after 55 s | error in 0.01 s, circuit open |
+
+**Why `TransactionTemplate` and not `@Transactional` on a second method?** Spring adds the transaction
+from outside the object. When a method calls another method of the same class, the annotation is
+ignored, without any error. This is a favourite interview question.
+
+**What it costs.** The account can be closed between the check and the save. That was already possible
+before: my transaction never locked anything in the other service's database.
+
+**A bug found on the way.** The chat saved the question and the answer in one transaction. In
+PostgreSQL, `NOW()` is the time when the *transaction* started, so both had the same time, and the
+history could come back in the wrong order.
+
+**Explain it in 30 seconds.**
+> I had an HTTP call inside a database transaction. When the other service was slow, each request kept
+> a connection while it waited, so the pool ran out and even simple reads failed. I moved the call
+> before the transaction and added timeouts. My test checks that no connection is in use during the
+> wait.
+
+**Questions that usually follow.**
+- *Why not a bigger pool?* It only delays the problem, and each connection costs memory in PostgreSQL.
+- *How would you see it in production?* `hikaricp_connections_active` at the maximum and
+  `hikaricp_connections_pending` above 0, while the database itself is calm.
+- *When may you keep the call inside?* When you need a lock during the call, as in `budget-service`.
+  Then the timeout must be short.
+
+**Study.**
+1. [About pool sizing](https://github.com/brettwooldridge/HikariCP/wiki/About-Pool-Sizing), HikariCP. Why a small
+   pool is often faster.
+2. [Using @Transactional](https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/annotations.html),
+   Spring. Look for "self-invocation".
+
+**In the code.** `createTransaction` in `TransactionService`, then `AccountServiceOutageTest`.
+
+---
+
+## 23. What must not open a circuit
+
+Read [topic 5](#5-circuit-breaker-and-when-not-to-use-a-fallback) first.
+
+**The problem.** A circuit breaker counts exceptions, and with Feign a 404 is an exception. A user who
+sends 5 unknown account IDs would open the circuit, and nobody could save a transaction for 30 seconds.
+The protection would become the attack.
+
+**The decision.** Only signs that the *service* is in trouble count: a timeout, no connection, a 5xx.
+A 4xx says "your request is wrong", so the service works.
+
+**The same tool, three different reactions.** This is the part to remember:
+
+| Call | When the circuit is open | Why |
+|---|---|---|
+| `transaction-service` → `account-service` | error 503 | without the check, nothing may be saved |
+| `account-service` → bank | payments wait in the table | nobody is waiting for the answer |
+| chat → Hugging Face | the chat answers without the search | the search only improves the answer |
+
+**A detail in the payments.** Each attempt doubles the delay before the next one. If payments were
+claimed while the circuit is open, they would use their attempts for nothing, and wait up to 10 minutes
+after the bank is back. So the job looks at the circuit *before* it takes a payment.
+
+**A surprise in the tests.** 6 requests arrived as 12. Apache HttpClient, used by the test, silently
+sends a request again after a 503, even a POST. It is one more reason for idempotency keys: the client
+may retry without telling you.
+
+**A second surprise.** The test for Hugging Face counted too many calls. Spring AI didn't know the size of
+the vectors, so it called the model with a dummy text before every search, only to measure the answer.
+One line, `dimensions: 768`, removed half of the calls. Count the calls in your tests, not only the results.
+
+**Explain it in 30 seconds.**
+> A circuit breaker needs two choices: what counts as a failure, and what to do when it is open. I
+> ignore 4xx, or a single user could block everyone. And I react differently for each call: an error
+> for a mandatory check, a queue for payments, and a simpler answer for an optional feature.
+
+**Questions that usually follow.**
+- *Why no automatic retry between services?* Retries multiply. If 3 services in a row try 3 times, the
+  last one receives 27 calls when it is already in trouble. I retry only in the background, with a
+  growing delay.
+- *Two instances: do they share the circuit?* No. Each one learns alone. It is simpler, and one instance
+  with a network problem doesn't stop the others.
+- *What is a bulkhead?* A limit on the number of calls at the same time to one service. I don't have
+  one: the timeouts and the circuit already limit the wait.
+
+**Study.**
+1. [CircuitBreaker](https://resilience4j.readme.io/docs/circuitbreaker), Resilience4j. Read the table of settings.
+2. [Addressing cascading failures](https://sre.google/sre-book/addressing-cascading-failures/), Google SRE book.
+   Long, but the part on retries is worth it.
+
+**In the code.** The `resilience4j` section of the three `application.yml` files, `BankClient.isAvailable`, and
+`PaymentProcessor`.

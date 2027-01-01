@@ -21,7 +21,8 @@ import java.lang.annotation.Target;
         "bank.poll-delay=100ms",
         "bank.read-timeout=1s",
         "bank.retry-delay=1200ms",
-        "bank.max-retry-delay=1200ms"
+        "bank.max-retry-delay=1200ms",
+        "resilience4j.circuitbreaker.configs.default.wait-duration-in-open-state=500ms"
 })
 public @interface IntegrationTest {
 }

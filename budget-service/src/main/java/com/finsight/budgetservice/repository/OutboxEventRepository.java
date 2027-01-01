@@ -16,12 +16,19 @@ import java.util.UUID;
 public interface OutboxEventRepository
         extends JpaRepository<OutboxEvent, UUID> {
 
-    // Relay polls for these — ordered oldest first
-    // Limit 100 per poll to avoid processing huge batches
-    @Query("SELECT o FROM OutboxEvent o WHERE o.published = false " +
-            "ORDER BY o.createdAt ASC")
-    List<OutboxEvent> findUnpublishedEvents(
-            org.springframework.data.domain.Pageable pageable);
+    // SKIP LOCKED: a second instance takes other events instead of sending these again
+    @Query(value = """
+            SELECT * FROM outbox_events
+            WHERE published = false
+            ORDER BY created_at
+            LIMIT :max
+            FOR UPDATE SKIP LOCKED
+            """, nativeQuery = true)
+    List<OutboxEvent> lockUnpublished(@Param("max") int max);
+
+    @Modifying
+    @Query("DELETE FROM OutboxEvent o WHERE o.published = true AND o.publishedAt < :limit")
+    int deletePublishedBefore(@Param("limit") LocalDateTime limit);
 
     // Efficient bulk mark-published after relay sends them
     @Modifying

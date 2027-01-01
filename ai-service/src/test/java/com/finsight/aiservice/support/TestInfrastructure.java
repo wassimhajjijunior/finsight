@@ -36,4 +36,14 @@ public class TestInfrastructure {
     DynamicPropertyRegistrar huggingFaceUrl(HuggingFaceStub huggingFace) {
         return registry -> registry.add("spring.ai.huggingface.base-url", huggingFace::url);
     }
+
+    @Bean
+    GroqStub groq() throws IOException {
+        return new GroqStub();
+    }
+
+    @Bean
+    DynamicPropertyRegistrar groqUrl(GroqStub groq) {
+        return registry -> registry.add("spring.ai.openai.base-url", groq::url);
+    }
 }

@@ -29,6 +29,23 @@ bank:
   retry-delay: 10s
   max-retry-delay: 10m
 
+# After 5+ calls with at least half failing, stop calling the bank for 30 seconds,
+# then let 2 trial calls decide whether to resume.
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 2
+        # Payments are only sent while the circuit is not open, so no call would end the wait
+        automatic-transition-from-open-to-half-open-enabled: true
+        # A 4xx is about one payment. It must not stop the others.
+        ignore-exceptions:
+          - org.springframework.web.client.HttpClientErrorException
+
 jwt:
   secret: ${JWT_SECRET:your-very-long-secret-key-minimum-256-bits-change-this-in-production}
 
